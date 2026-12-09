@@ -68,7 +68,7 @@ class ObjectDetector @Inject constructor(
 
         return try {
             val options = Interpreter.Options().apply {
-                setNumThreads(4)
+                setNumThreads(2)
                 setUseNNAPI(false) // Safe deterministic CPU default; hardware delegates tested separately
             }
             val interp = Interpreter(modelBuffer, options)
