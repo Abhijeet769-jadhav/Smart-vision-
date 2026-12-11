@@ -40,6 +40,7 @@ import javax.inject.Singleton
 class HardwareConnectionManager @Inject constructor(
     private val bleManager: BleManager,
     private val wifiCameraManager: WifiCameraManager,
+    private val wifiSensorProvider: WifiSensorProvider,
     val phoneCameraProvider: PhoneCameraProvider,
     private val mockSensorProvider: MockSensorProvider,
     private val mockCameraProvider: MockCameraProvider,
@@ -57,6 +58,7 @@ class HardwareConnectionManager @Inject constructor(
             settingsRepository.settings.collect { s ->
                 val previousMode = _currentMode.value
                 latestSettings = s
+                wifiSensorProvider.setBaseUrlFromCameraUrl(s.esp32CameraUrl)
                 _currentMode.value = s.hardwareMode
                 if (previousMode != s.hardwareMode) {
                     stopAllStreams()
@@ -67,13 +69,15 @@ class HardwareConnectionManager @Inject constructor(
 
     private fun activeSensorProvider(mode: OperatingHardwareMode): SensorDataProvider = when (mode) {
         OperatingHardwareMode.REAL_HARDWARE -> bleManager
+        OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiSensorProvider
         OperatingHardwareMode.FULL_SIMULATION,
         OperatingHardwareMode.PHONE_CAMERA_TEST,
         OperatingHardwareMode.NAVIGATION_TEST -> mockSensorProvider
     }
 
     private fun activeCameraProvider(mode: OperatingHardwareMode): CameraFrameProvider = when (mode) {
-        OperatingHardwareMode.REAL_HARDWARE -> wifiCameraManager
+        OperatingHardwareMode.REAL_HARDWARE,
+        OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiCameraManager
         OperatingHardwareMode.PHONE_CAMERA_TEST -> phoneCameraProvider
         OperatingHardwareMode.FULL_SIMULATION,
         OperatingHardwareMode.NAVIGATION_TEST -> mockCameraProvider
@@ -81,6 +85,7 @@ class HardwareConnectionManager @Inject constructor(
 
     private fun activeDiagnosticProvider(mode: OperatingHardwareMode): DiagnosticTransportProvider = when (mode) {
         OperatingHardwareMode.REAL_HARDWARE -> bleManager
+        OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiSensorProvider
         OperatingHardwareMode.FULL_SIMULATION,
         OperatingHardwareMode.PHONE_CAMERA_TEST,
         OperatingHardwareMode.NAVIGATION_TEST -> mockSensorProvider
@@ -143,13 +148,16 @@ class HardwareConnectionManager @Inject constructor(
         activeDiagnosticProvider(_currentMode.value).sendCommand(command)
 
     fun zeroImuReference() {
-        if (_currentMode.value != OperatingHardwareMode.REAL_HARDWARE) {
-            mockSensorProvider.zeroImuReference()
+        when (_currentMode.value) {
+            OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiSensorProvider.zeroImuReference()
+            OperatingHardwareMode.REAL_HARDWARE -> Unit
+            else -> mockSensorProvider.zeroImuReference()
         }
     }
 
     private suspend fun stopAllStreams() {
         runCatching { bleManager.disconnect() }
+        runCatching { wifiSensorProvider.disconnect() }
         runCatching { wifiCameraManager.stopStream() }
         runCatching { phoneCameraProvider.stopStream() }
         runCatching { mockSensorProvider.disconnect() }

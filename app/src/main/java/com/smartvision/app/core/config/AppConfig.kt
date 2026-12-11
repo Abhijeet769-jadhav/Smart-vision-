@@ -8,6 +8,7 @@ enum class OperatingHardwareMode(val label: String, val isSimulated: Boolean) {
     FULL_SIMULATION("Full Simulation", true),
     PHONE_CAMERA_TEST("Phone Camera + Simulated Sensors", true),
     REAL_HARDWARE("Real Hardware (ESP32 BLE + Wi-Fi)", false),
+    REAL_HARDWARE_WIFI("Real Hardware (Wi-Fi All-in-One)", false),
     NAVIGATION_TEST("GPS Navigation Test", false)
 }
 

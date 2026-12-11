@@ -216,27 +216,41 @@ class WifiCameraManager @Inject constructor(
     }
 
     override suspend fun captureSingleFrame(): CameraFrame? {
-        val captureUrl = currentStreamUrl.replace("/stream", "/capture")
-        return runCatching {
-            val client = buildClient()
-            val req = Request.Builder().url(captureUrl).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val bytes = resp.body?.bytes() ?: return null
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-                val frame = CameraFrame(
-                    bitmap = bmp,
-                    timestampElapsedMs = SystemClock.elapsedRealtime(),
-                    width = bmp.width,
-                    height = bmp.height,
-                    sourceLabel = "ESP32 Snapshot ($captureUrl)",
-                    provenance = DataProvenance.REAL_HARDWARE,
-                    sequence = ++frameCounter
-                )
-                _latestFrame.value = frame
-                frame
+        val candidates = buildList {
+            add(currentStreamUrl.replace("/stream", "/capture"))
+            runCatching {
+                val uri = java.net.URI(currentStreamUrl)
+                if (!uri.host.isNullOrBlank()) {
+                    add("${uri.scheme ?: "http"}://${uri.host}/capture")
+                }
             }
-        }.getOrNull()
+        }.distinct()
+
+        val client = buildClient()
+        for (captureUrl in candidates) {
+            val frame = runCatching {
+                val req = Request.Builder().url(captureUrl).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val bytes = resp.body?.bytes() ?: return@use null
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+                    CameraFrame(
+                        bitmap = bmp,
+                        timestampElapsedMs = SystemClock.elapsedRealtime(),
+                        width = bmp.width,
+                        height = bmp.height,
+                        sourceLabel = "ESP32 Snapshot ($captureUrl)",
+                        provenance = DataProvenance.REAL_HARDWARE,
+                        sequence = ++frameCounter
+                    )
+                }
+            }.getOrNull()
+            if (frame != null) {
+                _latestFrame.value = frame
+                return frame
+            }
+        }
+        return null
     }
 
     companion object {
