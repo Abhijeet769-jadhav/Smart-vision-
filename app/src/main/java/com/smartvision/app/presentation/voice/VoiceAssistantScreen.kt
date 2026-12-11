@@ -54,6 +54,9 @@ fun VoiceAssistantScreen(viewModel: SmartVisionViewModel) {
     val audioStatus by viewModel.audioStatus.collectAsStateWithLifecycle()
     val interpretedIntent by viewModel.lastInterpretedIntent.collectAsStateWithLifecycle()
     val spokenResponse by viewModel.lastSpokenResponse.collectAsStateWithLifecycle()
+    val wakeState by viewModel.wakeWordState.collectAsStateWithLifecycle()
+    val ctxState by viewModel.conversationContextState.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     var manualCommand by remember { mutableStateOf("") }
     val isListening = speechState == SpeechRecognitionState.LISTENING
@@ -73,6 +76,21 @@ fun VoiceAssistantScreen(viewModel: SmartVisionViewModel) {
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.fillMaxWidth()
         )
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Wake Word (\"Hey Smart Glasses\"): ${if (settings.handsFreeWakeWordEnabled) wakeState.label else "Disabled in Settings"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                ctxState.activeDestination?.let { dest ->
+                    Text(
+                        "Context Active Destination: $dest${if (ctxState.awaitingDestinationConfirmation) " (awaiting Yes/No)" else ""}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(6.dp))
 
@@ -123,7 +141,8 @@ fun VoiceAssistantScreen(viewModel: SmartVisionViewModel) {
                 Text("Recognized Speech: ${transcript.ifBlank { "--" }}", fontWeight = FontWeight.Medium)
                 Text(
                     "Interpreted Intent: ${interpretedIntent?.intent?.name ?: "--"}" +
-                        (interpretedIntent?.destination?.let { " -> $it" } ?: ""),
+                        (interpretedIntent?.destination?.let { " -> $it" } ?: "") +
+                        (interpretedIntent?.let { " (${it.parserSource}, ${(it.confidence * 100).toInt()}%)" } ?: ""),
                     fontWeight = FontWeight.Bold
                 )
                 Text("Spoken Response: ${spokenResponse.ifBlank { "--" }}")

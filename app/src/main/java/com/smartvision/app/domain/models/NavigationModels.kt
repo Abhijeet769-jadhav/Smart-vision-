@@ -18,48 +18,22 @@ data class DestinationCandidate(
     val id: String,
     val name: String,
     val subtitle: String,
-    val location: GeoPoint
-)
-
-data class RouteStep(
-    val index: Int,
-    val instruction: String,
-    val distanceMeters: Double,
-    val durationSeconds: Double,
-    val targetPoint: GeoPoint,
-    val maneuverType: String = "continue"
-)
-
-data class WalkingRoute(
-    val destinationName: String,
-    val destinationPoint: GeoPoint,
-    val polyline: List<GeoPoint>,
-    val steps: List<RouteStep>,
-    val totalDistanceMeters: Double,
-    val estimatedDurationSeconds: Double,
-    val providerName: String
+    val location: GeoPoint? = null
 )
 
 enum class NavigationStatus(val label: String) {
     IDLE("Idle"),
-    SEARCHING("Searching"),
     AWAITING_CONFIRMATION("Confirm Destination"),
-    CALCULATING_ROUTE("Calculating Route"),
-    NAVIGATING("Navigating"),
-    REROUTING("Rerouting"),
-    ARRIVED("Arrived"),
+    NAVIGATING("Active in Google Maps"),
     ERROR("Navigation Unavailable")
 }
 
 data class NavigationState(
     val status: NavigationStatus = NavigationStatus.IDLE,
     val currentLocation: LocationSnapshot? = null,
-    val activeRoute: WalkingRoute? = null,
-    val currentStepIndex: Int = 0,
-    val remainingDistanceMeters: Double = 0.0,
-    val remainingEtaSeconds: Double = 0.0,
+    val activeDestination: String? = null,
     val nextInstruction: String = "",
-    val offRouteDistanceMeters: Double = 0.0,
     val internetAvailable: Boolean = true,
+    val launchedOfficialMapsApp: Boolean = false,
     val errorMessage: String? = null
 )

@@ -9,9 +9,9 @@ import com.smartvision.app.domain.models.DiagnosticCommand
 import com.smartvision.app.domain.models.DiagnosticCommandResponse
 import com.smartvision.app.domain.models.SensorFrame
 import com.smartvision.app.domain.models.SerialLogEntry
-import com.smartvision.app.domain.repositories.BleDiscoveredDevice
 import com.smartvision.app.domain.repositories.CameraFrameProvider
 import com.smartvision.app.domain.repositories.DiagnosticTransportProvider
+import com.smartvision.app.domain.repositories.DiscoveredGlassesDevice
 import com.smartvision.app.domain.repositories.SensorDataProvider
 import com.smartvision.app.domain.repositories.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -30,13 +30,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Sensor provider used in PHONE_CAMERA_ONLY mode where external BLE/Wi-Fi glasses sensors
+ * Sensor provider used in PHONE_CAMERA_ONLY mode where external Wi-Fi glasses sensors
  * are not active. Never fabricates or simulates ToF/IMU readings.
  */
 @Singleton
 class UnavailableSensorProvider @Inject constructor() : SensorDataProvider, DiagnosticTransportProvider {
     override val sensorData: StateFlow<SensorFrame> = MutableStateFlow(SensorFrame(connectionState = ConnectionState.DISCONNECTED))
-    override val discoveredDevices: StateFlow<List<BleDiscoveredDevice>> = MutableStateFlow(emptyList())
+    override val discoveredDevices: StateFlow<List<DiscoveredGlassesDevice>> = MutableStateFlow(emptyList())
     override val isScanning: StateFlow<Boolean> = MutableStateFlow(false)
     override val serialLogs: Flow<SerialLogEntry> = emptyFlow()
     override val connectionState: StateFlow<ConnectionState> = MutableStateFlow(ConnectionState.DISCONNECTED)
@@ -60,12 +60,11 @@ class UnavailableSensorProvider @Inject constructor() : SensorDataProvider, Diag
 }
 
 /**
- * Coordinates the active hardware providers based on [OperatingHardwareMode].
- * Contains zero mock or simulated hardware providers.
+ * Coordinates the active Wi-Fi glasses & smartphone CameraX providers.
+ * Glasses communicate exclusively over Wi-Fi HTTP/MJPEG (:81/:82); BLE glasses connectivity is removed.
  */
 @Singleton
 class HardwareConnectionManager @Inject constructor(
-    private val bleManager: BleManager,
     private val wifiCameraManager: WifiCameraManager,
     private val wifiSensorProvider: WifiSensorProvider,
     val phoneCameraProvider: PhoneCameraProvider,
@@ -85,6 +84,7 @@ class HardwareConnectionManager @Inject constructor(
                 val previousMode = _currentMode.value
                 latestSettings = s
                 wifiSensorProvider.setBaseUrlFromCameraUrl(s.esp32CameraUrl)
+                wifiSensorProvider.setMadgwickBeta(s.calibration.madgwickBeta)
                 _currentMode.value = s.hardwareMode
                 if (previousMode != s.hardwareMode) {
                     stopAllStreams()
@@ -94,19 +94,16 @@ class HardwareConnectionManager @Inject constructor(
     }
 
     private fun activeSensorProvider(mode: OperatingHardwareMode): SensorDataProvider = when (mode) {
-        OperatingHardwareMode.REAL_HARDWARE -> bleManager
         OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiSensorProvider
         OperatingHardwareMode.PHONE_CAMERA_ONLY -> unavailableSensorProvider
     }
 
     private fun activeCameraProvider(mode: OperatingHardwareMode): CameraFrameProvider = when (mode) {
-        OperatingHardwareMode.REAL_HARDWARE,
         OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiCameraManager
         OperatingHardwareMode.PHONE_CAMERA_ONLY -> phoneCameraProvider
     }
 
     private fun activeDiagnosticProvider(mode: OperatingHardwareMode): DiagnosticTransportProvider = when (mode) {
-        OperatingHardwareMode.REAL_HARDWARE -> bleManager
         OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiSensorProvider
         OperatingHardwareMode.PHONE_CAMERA_ONLY -> unavailableSensorProvider
     }
@@ -117,7 +114,7 @@ class HardwareConnectionManager @Inject constructor(
         .stateIn(scope, SharingStarted.Eagerly, SensorFrame())
 
     @Suppress("OPT_IN_USAGE")
-    val discoveredDevices: StateFlow<List<BleDiscoveredDevice>> = _currentMode
+    val discoveredDevices: StateFlow<List<DiscoveredGlassesDevice>> = _currentMode
         .flatMapLatest { activeSensorProvider(it).discoveredDevices }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -145,10 +142,8 @@ class HardwareConnectionManager @Inject constructor(
     val serialLogs: Flow<SerialLogEntry> = _currentMode
         .flatMapLatest { activeDiagnosticProvider(it).serialLogs }
 
-    val discoveredBleServices: StateFlow<List<String>> = bleManager.discoveredServiceSummary
-
-    suspend fun startBleScan() = activeSensorProvider(_currentMode.value).startScan()
-    suspend fun stopBleScan() = activeSensorProvider(_currentMode.value).stopScan()
+    suspend fun startGlassesScan() = activeSensorProvider(_currentMode.value).startScan()
+    suspend fun stopGlassesScan() = activeSensorProvider(_currentMode.value).stopScan()
     suspend fun connectGlasses(address: String? = null) = activeSensorProvider(_currentMode.value).connect(address)
     suspend fun disconnectGlasses() = activeSensorProvider(_currentMode.value).disconnect()
     suspend fun reconnectGlasses() = activeSensorProvider(_currentMode.value).reconnect()
@@ -168,23 +163,18 @@ class HardwareConnectionManager @Inject constructor(
         activeDiagnosticProvider(_currentMode.value).sendCommand(command)
 
     fun zeroImuReference() {
-        when (_currentMode.value) {
-            OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiSensorProvider.zeroImuReference()
-            OperatingHardwareMode.REAL_HARDWARE -> bleManager.zeroImuReference()
-            OperatingHardwareMode.PHONE_CAMERA_ONLY -> Unit
+        if (_currentMode.value == OperatingHardwareMode.REAL_HARDWARE_WIFI) {
+            wifiSensorProvider.zeroImuReference()
         }
     }
 
     fun calibrateImuStationary(): Boolean {
-        return when (_currentMode.value) {
-            OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiSensorProvider.calibrateGyroBias()
-            OperatingHardwareMode.REAL_HARDWARE -> bleManager.calibrateGyroBias()
-            OperatingHardwareMode.PHONE_CAMERA_ONLY -> false
-        }
+        return if (_currentMode.value == OperatingHardwareMode.REAL_HARDWARE_WIFI) {
+            wifiSensorProvider.calibrateGyroBias()
+        } else false
     }
 
     private suspend fun stopAllStreams() {
-        runCatching { bleManager.disconnect() }
         runCatching { wifiSensorProvider.disconnect() }
         runCatching { wifiCameraManager.stopStream() }
         runCatching { phoneCameraProvider.stopStream() }

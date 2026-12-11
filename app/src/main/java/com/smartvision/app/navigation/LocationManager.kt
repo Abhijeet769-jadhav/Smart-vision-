@@ -5,9 +5,14 @@ import android.content.Context
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager as AndroidLocationManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.smartvision.app.core.permissions.PermissionHelper
 import com.smartvision.app.domain.models.GeoPoint
 import com.smartvision.app.domain.models.LocationSnapshot
@@ -19,13 +24,18 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Native Android LocationManager wrapper (GPS / Fused / Network) with explicit accuracy
- * reporting and no mandatory Google Play Services dependency.
+ * Location provider backed primarily by Google Play Services FusedLocationProviderClient,
+ * with automatic fallback to native Android LocationManager (GPS/Network) on AOSP devices
+ * lacking Google Play Services.
  */
 @Singleton
 class LocationManager @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    private val fusedClient: FusedLocationProviderClient? = runCatching {
+        LocationServices.getFusedLocationProviderClient(context)
+    }.getOrNull()
+
     private val androidLocationManager =
         context.getSystemService(Context.LOCATION_SERVICE) as? AndroidLocationManager
 
@@ -38,9 +48,21 @@ class LocationManager @Inject constructor(
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
-    private val listener = object : LocationListener {
+    private var usingFusedCallback = false
+    private var usingLegacyListener = false
+
+    private val fusedCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            result.lastLocation?.let { loc ->
+                _currentLocation.value = loc.toSnapshot("fused")
+                _errorMessage.value = null
+            }
+        }
+    }
+
+    private val legacyListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
-            _currentLocation.value = location.toSnapshot()
+            _currentLocation.value = location.toSnapshot(location.provider ?: "gps")
             _errorMessage.value = null
         }
 
@@ -62,58 +84,81 @@ class LocationManager @Inject constructor(
             _errorMessage.value = "Location permission not granted."
             return
         }
+
+        // Primary: Google Fused Location Provider
+        val client = fusedClient
+        if (client != null) {
+            val startedFused = runCatching {
+                client.lastLocation.addOnSuccessListener { loc ->
+                    if (loc != null) {
+                        _currentLocation.value = loc.toSnapshot("fused")
+                        _errorMessage.value = null
+                    }
+                }
+                val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1_500L)
+                    .setMinUpdateIntervalMillis(800L)
+                    .setMinUpdateDistanceMeters(1.0f)
+                    .build()
+                client.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
+                true
+            }.getOrDefault(false)
+
+            if (startedFused) {
+                usingFusedCallback = true
+                _isTracking.value = true
+                _errorMessage.value = null
+                return
+            }
+        }
+
+        // Compatibility fallback: native Android LocationManager
         val lm = androidLocationManager ?: run {
-            _errorMessage.value = "Android LocationManager unavailable."
+            _errorMessage.value = "Location services unavailable on this device."
             return
         }
 
-        // Seed with last known location if available
-        val providersToTry = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                lm.allProviders.contains(AndroidLocationManager.FUSED_PROVIDER)
-            ) {
-                add(AndroidLocationManager.FUSED_PROVIDER)
-            }
-            if (lm.isProviderEnabled(AndroidLocationManager.GPS_PROVIDER)) {
-                add(AndroidLocationManager.GPS_PROVIDER)
-            }
-            if (lm.isProviderEnabled(AndroidLocationManager.NETWORK_PROVIDER)) {
-                add(AndroidLocationManager.NETWORK_PROVIDER)
-            }
+        val providers = buildList {
+            if (lm.isProviderEnabled(AndroidLocationManager.GPS_PROVIDER)) add(AndroidLocationManager.GPS_PROVIDER)
+            if (lm.isProviderEnabled(AndroidLocationManager.NETWORK_PROVIDER)) add(AndroidLocationManager.NETWORK_PROVIDER)
         }
-
-        if (providersToTry.isEmpty()) {
+        if (providers.isEmpty()) {
             _errorMessage.value = "GPS is disabled on this device."
             return
         }
 
         var seeded: Location? = null
-        for (p in providersToTry) {
+        for (p in providers) {
             runCatching { lm.getLastKnownLocation(p) }.getOrNull()?.let { loc ->
-                if (seeded == null || loc.time > (seeded?.time ?: 0L)) {
-                    seeded = loc
-                }
+                if (seeded == null || loc.time > (seeded?.time ?: 0L)) seeded = loc
             }
             runCatching {
-                lm.requestLocationUpdates(p, 1_500L, 1.5f, listener, Looper.getMainLooper())
+                lm.requestLocationUpdates(p, 1_500L, 1.5f, legacyListener, Looper.getMainLooper())
+                usingLegacyListener = true
             }
         }
-        seeded?.let { _currentLocation.value = it.toSnapshot() }
-        _isTracking.value = true
+        seeded?.let { _currentLocation.value = it.toSnapshot(it.provider ?: "gps") }
+        _isTracking.value = usingLegacyListener
         _errorMessage.value = null
     }
 
     fun stopUpdates() {
-        runCatching { androidLocationManager?.removeUpdates(listener) }
+        if (usingFusedCallback) {
+            runCatching { fusedClient?.removeLocationUpdates(fusedCallback) }
+            usingFusedCallback = false
+        }
+        if (usingLegacyListener) {
+            runCatching { androidLocationManager?.removeUpdates(legacyListener) }
+            usingLegacyListener = false
+        }
         _isTracking.value = false
     }
 
-    private fun Location.toSnapshot(): LocationSnapshot = LocationSnapshot(
+    private fun Location.toSnapshot(sourceLabel: String): LocationSnapshot = LocationSnapshot(
         point = GeoPoint(latitude, longitude),
         accuracyMeters = accuracy,
         bearingDeg = if (hasBearing()) bearing else null,
         speedMps = if (hasSpeed()) speed else null,
-        provider = provider ?: "gps",
+        provider = provider ?: sourceLabel,
         timestampMs = time
     )
 }

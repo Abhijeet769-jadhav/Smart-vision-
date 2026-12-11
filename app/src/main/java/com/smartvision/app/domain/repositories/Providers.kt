@@ -2,33 +2,32 @@ package com.smartvision.app.domain.repositories
 
 import com.smartvision.app.core.config.AppSettings
 import com.smartvision.app.core.config.AppThemeMode
+import com.smartvision.app.core.config.CameraToTofCalibration
 import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.config.PerformanceProfileMode
 import com.smartvision.app.core.config.WarningVerbosity
 import com.smartvision.app.core.config.WifiTopologyMode
 import com.smartvision.app.domain.models.CameraFrame
 import com.smartvision.app.domain.models.CameraMetrics
 import com.smartvision.app.domain.models.ConnectionState
-import com.smartvision.app.domain.models.DestinationCandidate
 import com.smartvision.app.domain.models.DiagnosticCommand
 import com.smartvision.app.domain.models.DiagnosticCommandResponse
-import com.smartvision.app.domain.models.GeoPoint
 import com.smartvision.app.domain.models.SensorFrame
 import com.smartvision.app.domain.models.SerialLogEntry
-import com.smartvision.app.domain.models.WalkingRoute
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
-data class BleDiscoveredDevice(
+data class DiscoveredGlassesDevice(
     val name: String,
     val address: String,
-    val rssi: Int,
-    val isSmartVisionCandidate: Boolean
+    val signalDbm: Int = 0,
+    val isSmartVisionCandidate: Boolean = true
 )
 
 interface SensorDataProvider {
     val sensorData: StateFlow<SensorFrame>
-    val discoveredDevices: StateFlow<List<BleDiscoveredDevice>>
+    val discoveredDevices: StateFlow<List<DiscoveredGlassesDevice>>
     val isScanning: StateFlow<Boolean>
 
     suspend fun startScan()
@@ -45,17 +44,6 @@ interface CameraFrameProvider {
     suspend fun startStream(streamUrl: String)
     suspend fun stopStream()
     suspend fun captureSingleFrame(): CameraFrame?
-}
-
-interface NavigationRouteProvider {
-    val providerName: String
-
-    suspend fun searchDestinations(query: String, near: GeoPoint?): Result<List<DestinationCandidate>>
-    suspend fun buildWalkingRoute(
-        origin: GeoPoint,
-        destination: GeoPoint,
-        destinationName: String
-    ): Result<WalkingRoute>
 }
 
 interface DiagnosticTransportProvider {
@@ -77,6 +65,7 @@ interface SettingsRepository {
     suspend fun setTtsSpeechPitch(pitch: Float)
     suspend fun setWarningVerbosity(verbosity: WarningVerbosity)
     suspend fun setHapticFeedback(enabled: Boolean)
+    suspend fun setHandsFreeWakeWord(enabled: Boolean)
     suspend fun setDetectionConfidence(threshold: Float)
     suspend fun setDistanceThresholds(thresholds: DistanceThresholdsCm)
     suspend fun setAlertCooldownMs(cooldownMs: Long)
@@ -86,4 +75,7 @@ interface SettingsRepository {
     suspend fun setReducedMotion(enabled: Boolean)
     suspend fun setDeveloperMode(enabled: Boolean)
     suspend fun setOnboardingCompleted(completed: Boolean)
+    suspend fun setPerformanceProfile(profile: PerformanceProfileMode)
+    suspend fun setPreferGpuAcceleration(enabled: Boolean)
+    suspend fun setCalibration(calibration: CameraToTofCalibration)
 }

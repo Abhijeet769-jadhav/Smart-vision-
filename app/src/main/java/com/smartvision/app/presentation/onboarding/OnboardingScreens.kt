@@ -145,7 +145,7 @@ fun FirstTimeSetupScreen(
         }
 
         SectionHeading("Required Permissions")
-        PermissionRow("Bluetooth (Smart Glasses BLE & Earbuds)", permissions.bluetoothGranted)
+        PermissionRow("Bluetooth Earbuds (Audio & Microphone)", permissions.bluetoothGranted)
         PermissionRow("Location (Pedestrian GPS Navigation)", permissions.locationGranted)
         PermissionRow("Microphone (Voice Commands)", permissions.microphoneGranted)
         PermissionRow("Camera (Phone Testing Mode)", permissions.cameraGranted)

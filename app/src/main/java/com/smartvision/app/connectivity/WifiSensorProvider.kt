@@ -18,8 +18,8 @@ import com.smartvision.app.domain.models.SensorFrame
 import com.smartvision.app.domain.models.SensorHealthStatus
 import com.smartvision.app.domain.models.SerialLogEntry
 import com.smartvision.app.domain.models.TofFrame
-import com.smartvision.app.domain.repositories.BleDiscoveredDevice
 import com.smartvision.app.domain.repositories.DiagnosticTransportProvider
+import com.smartvision.app.domain.repositories.DiscoveredGlassesDevice
 import com.smartvision.app.domain.repositories.SensorDataProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -70,8 +70,8 @@ class WifiSensorProvider @Inject constructor(
     private val _sensorData = MutableStateFlow(SensorFrame())
     override val sensorData: StateFlow<SensorFrame> = _sensorData.asStateFlow()
 
-    private val _discoveredDevices = MutableStateFlow<List<BleDiscoveredDevice>>(emptyList())
-    override val discoveredDevices: StateFlow<List<BleDiscoveredDevice>> = _discoveredDevices.asStateFlow()
+    private val _discoveredDevices = MutableStateFlow<List<DiscoveredGlassesDevice>>(emptyList())
+    override val discoveredDevices: StateFlow<List<DiscoveredGlassesDevice>> = _discoveredDevices.asStateFlow()
 
     private val _isScanning = MutableStateFlow(false)
     override val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
@@ -116,6 +116,10 @@ class WifiSensorProvider @Inject constructor(
         }
     }
 
+    fun setMadgwickBeta(beta: Float) {
+        imuFilter.beta = beta.coerceIn(0.01f, 0.5f)
+    }
+
     fun zeroImuReference() {
         imuFilter.zeroReference()
         emitLog(LogSeverity.INFO, "Wi-Fi IMU zero-reference applied.")
@@ -155,16 +159,41 @@ class WifiSensorProvider @Inject constructor(
 
     override suspend fun startScan() {
         _isScanning.value = true
-        val url = sensorEndpointUrl()
-        emitLog(LogSeverity.INFO, "Wi-Fi All-in-One target: $url")
-        _discoveredDevices.value = listOf(
-            BleDiscoveredDevice(
-                name = "SmartVision ESP32 Wi-Fi ($esp32Host)",
-                address = url,
-                rssi = 0,
-                isSmartVisionCandidate = true
-            )
+        val candidates = linkedSetOf(
+            "http://$esp32Host:$sensorPort$sensorPath",
+            "http://192.168.4.1:$sensorPort$sensorPath"
         )
+        emitLog(LogSeverity.INFO, "Probing Wi-Fi glasses endpoints: ${candidates.joinToString()}")
+        val probeClient = buildClient().newBuilder()
+            .connectTimeout(700, TimeUnit.MILLISECONDS)
+            .readTimeout(700, TimeUnit.MILLISECONDS)
+            .build()
+
+        val found = mutableListOf<DiscoveredGlassesDevice>()
+        for (url in candidates) {
+            runCatching {
+                val req = Request.Builder().url(url).build()
+                probeClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val host = URI(url).host ?: esp32Host
+                        found.add(
+                            DiscoveredGlassesDevice(
+                                name = "SmartVision ESP32-S3 Wi-Fi ($host)",
+                                address = url,
+                                signalDbm = 0,
+                                isSmartVisionCandidate = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        _discoveredDevices.value = found
+        if (found.isEmpty()) {
+            emitLog(LogSeverity.WARN, "No reachable ESP32 Wi-Fi glasses found at probed endpoints.")
+        } else {
+            emitLog(LogSeverity.INFO, "Discovered ${found.size} SmartVision Wi-Fi endpoint(s).")
+        }
         _isScanning.value = false
     }
 

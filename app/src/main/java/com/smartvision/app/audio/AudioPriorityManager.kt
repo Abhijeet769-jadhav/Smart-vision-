@@ -12,10 +12,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Priority-based audio arbitration engine:
- * - P0/P1 obstacle & critical events interrupt lower-priority navigation/awareness speech.
- * - Enforces duplicate suppression cooldowns and drops expired stale messages.
- * - Resumes interrupted P2 navigation instructions after higher-priority alerts finish.
+ * Unified Audio Priority Controller:
+ * - Enforces P0–P4 priority arbitration (urgent P0/P1 obstacle warnings interrupt lower-priority speech)
+ * - Enforces per-key cooldowns and drops expired stale alerts
+ * - Saves and automatically resumes interrupted P2 navigation instructions
+ * - Coordinates TTS speaking state cleanly with wake-word / speech-capture echo suppression
  */
 @Singleton
 class AudioPriorityManager @Inject constructor(
@@ -41,6 +42,8 @@ class AudioPriorityManager @Inject constructor(
         }
     }
 
+    fun isSpeechActive(): Boolean = ttsManager.isSpeaking.value || activeEvent != null
+
     @Synchronized
     fun submit(
         event: GuidanceEvent,
@@ -48,12 +51,10 @@ class AudioPriorityManager @Inject constructor(
     ): Boolean {
         pruneExpired(nowElapsedMs)
 
-        // Drop already expired events
         if (nowElapsedMs - event.createdAtElapsedMs > event.expiresAfterMs) {
             return false
         }
 
-        // Duplicate cooldown check
         val cooldown = if (event.priority == AudioPriority.P0_CRITICAL) criticalCooldownMs else defaultCooldownMs
         val lastAt = lastSpokenByKey[event.dedupKey]
         if (lastAt != null && (nowElapsedMs - lastAt) < cooldown) {
@@ -63,14 +64,12 @@ class AudioPriorityManager @Inject constructor(
         val current = activeEvent
         if (current != null && ttsManager.isSpeaking.value) {
             if (event.priority.level < current.priority.level && event.interruptLowerPriority) {
-                // Save interrupted navigation instruction for resumption if still fresh
                 if (current.priority == AudioPriority.P2_NAVIGATION) {
                     interruptedNavigationEvent = current.copy(expiresAfterMs = 15_000L)
                 }
                 dispatchImmediately(event, nowElapsedMs)
                 return true
             }
-            // Otherwise queue by priority (avoid duplicate dedupKey already queued)
             if (queue.none { it.dedupKey == event.dedupKey }) {
                 queue.add(event)
             }
@@ -86,6 +85,7 @@ class AudioPriorityManager @Inject constructor(
         queue.clear()
         interruptedNavigationEvent = null
         activeEvent = null
+        _currentSpokenAlert.value = null
         ttsManager.stop()
     }
 

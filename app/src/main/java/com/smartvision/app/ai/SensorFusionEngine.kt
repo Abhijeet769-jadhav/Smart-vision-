@@ -1,10 +1,12 @@
 package com.smartvision.app.ai
 
 import android.os.SystemClock
+import com.smartvision.app.ai.tracking.ByteTracker
 import com.smartvision.app.connectivity.HardwareConnectionManager
 import com.smartvision.app.connectivity.TofProcessor
 import com.smartvision.app.core.config.AppSettings
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.performance.PerformanceProfileManager
 import com.smartvision.app.domain.models.AiModelStatus
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.DetectionResult
@@ -24,19 +26,20 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Orchestrates synchronized local AI perception and independent ToF proximity analysis.
- * - Uses `collectLatest` on camera frames so only the newest frame is processed (bounded latency).
- * - Runs independent ToF proximity evaluation at ~10 Hz even if camera or AI model is unavailable.
+ * Orchestrates synchronized local AI perception (YOLO26n + ByteTrack), adaptive inference scheduling
+ * (driven by PerformanceProfileManager / Android Thermal API), and independent ToF proximity monitoring.
  */
 @Singleton
 class SensorFusionEngine @Inject constructor(
     private val hardwareConnectionManager: HardwareConnectionManager,
     private val modelManager: ModelManager,
     private val obstacleAnalyzer: ObstacleAnalyzer,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val performanceProfileManager: PerformanceProfileManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val tofProcessor = TofProcessor()
+    private val byteTracker = ByteTracker()
 
     private val _snapshot = MutableStateFlow(SensorFusionSnapshot())
     val snapshot: StateFlow<SensorFusionSnapshot> = _snapshot.asStateFlow()
@@ -47,7 +50,8 @@ class SensorFusionEngine @Inject constructor(
     private var latestSettings = AppSettings()
     private var latestTofSummary: TofRegionSummary? = null
     private var latestDetections: List<DetectionResult> = emptyList()
-    private var previousFrameLabels: Set<String> = emptySet()
+    private var lastFrameTimestampMs: Long = 0L
+    private var lastInferenceAtMs: Long = 0L
 
     private var sensorJob: Job? = null
     private var cameraJob: Job? = null
@@ -62,13 +66,20 @@ class SensorFusionEngine @Inject constructor(
         if (_isRunning.value) return
         _isRunning.value = true
         tofProcessor.reset()
+        byteTracker.reset()
         obstacleAnalyzer.resetHysteresis()
         modelManager.ensureInitialized()
 
         sensorJob = scope.launch {
             hardwareConnectionManager.sensorData.collect { sensorFrame ->
                 val now = SystemClock.elapsedRealtime()
-                val summary = sensorFrame.tof?.let { tofProcessor.summarize(it, nowElapsedMs = now) }
+                val summary = sensorFrame.tof?.let {
+                    tofProcessor.summarize(
+                        frame = it,
+                        mapping = latestSettings.calibration.zoneMapping,
+                        nowElapsedMs = now
+                    )
+                }
                 latestTofSummary = summary
 
                 val (_, hazard) = obstacleAnalyzer.associateAndAnalyze(
@@ -78,6 +89,8 @@ class SensorFusionEngine @Inject constructor(
                     thresholdsCm = latestSettings.distanceThresholdsCm,
                     cameraProvenance = hardwareConnectionManager.cameraMetrics.value.provenance,
                     verbosity = latestSettings.warningVerbosity,
+                    calibration = latestSettings.calibration,
+                    frameTimestampElapsedMs = lastFrameTimestampMs,
                     nowElapsedMs = now
                 )
 
@@ -86,6 +99,9 @@ class SensorFusionEngine @Inject constructor(
                     tofSummary = summary,
                     imuSample = sensorFrame.imu,
                     activeHazard = hazard,
+                    activeTrackCount = byteTracker.activeTrackCount(),
+                    activeResolution = diag.activeInputSize,
+                    accelerationBackend = diag.accelerationMode,
                     aiModelStatus = diag.status,
                     inferenceLatencyMs = diag.lastInferenceMs,
                     aiFps = diag.aiFps,
@@ -97,28 +113,47 @@ class SensorFusionEngine @Inject constructor(
         cameraJob = scope.launch {
             hardwareConnectionManager.latestCameraFrame.collectLatest { frame ->
                 if (frame == null) return@collectLatest
+
+                // Adaptive Inference Scheduling: pace inference cadence to protect battery & thermals
+                val perf = performanceProfileManager.snapshot.value
+                val nowBefore = SystemClock.elapsedRealtime()
+                val minInterval = if ((latestTofSummary?.minDistanceMm ?: Int.MAX_VALUE) < 1200) {
+                    (perf.targetInferenceIntervalMs * 0.7f).toLong().coerceAtLeast(80L)
+                } else {
+                    perf.targetInferenceIntervalMs
+                }
+                if (nowBefore - lastInferenceAtMs < minInterval) {
+                    return@collectLatest
+                }
+                lastInferenceAtMs = nowBefore
+
                 val modelStatus = modelManager.ensureInitialized()
                 val rawDetections = if (modelStatus == AiModelStatus.READY) {
-                    modelManager.detectFrame(frame.bitmap, latestSettings.detectionConfidenceThreshold)
+                    // Use lower threshold (0.22) so ByteTrack Stage 2 can retain occluded low-score tracks
+                    val trackerFloor = minOf(0.22f, latestSettings.detectionConfidenceThreshold)
+                    modelManager.detectFrame(
+                        bitmap = frame.bitmap,
+                        confidenceThreshold = trackerFloor,
+                        horizontalOffsetFraction = latestSettings.calibration.horizontalOffsetFraction
+                    )
                 } else {
                     emptyList()
                 }
 
-                // Persistence filter: require label seen in consecutive frames unless high confidence (>= 0.65)
-                val currentLabels = rawDetections.map { it.label }.toSet()
-                val persistentDetections = rawDetections.filter { det ->
-                    det.confidence >= 0.65f || det.label in previousFrameLabels
-                }
-                previousFrameLabels = currentLabels
+                val trackedDetections = byteTracker.update(rawDetections, frame.timestampElapsedMs)
+                    .filter { it.confidence >= latestSettings.detectionConfidenceThreshold || it.trackId != null }
 
+                lastFrameTimestampMs = frame.timestampElapsedMs
                 val now = SystemClock.elapsedRealtime()
                 val (associated, hazard) = obstacleAnalyzer.associateAndAnalyze(
-                    detections = persistentDetections,
+                    detections = trackedDetections,
                     tofSummary = latestTofSummary,
                     imuSample = hardwareConnectionManager.sensorData.value.imu,
                     thresholdsCm = latestSettings.distanceThresholdsCm,
                     cameraProvenance = frame.provenance,
                     verbosity = latestSettings.warningVerbosity,
+                    calibration = latestSettings.calibration,
+                    frameTimestampElapsedMs = frame.timestampElapsedMs,
                     nowElapsedMs = now
                 )
                 latestDetections = associated
@@ -126,6 +161,9 @@ class SensorFusionEngine @Inject constructor(
                 val diag = modelManager.diagnostics.value
                 _snapshot.value = SensorFusionSnapshot(
                     detections = associated,
+                    activeTrackCount = byteTracker.activeTrackCount(),
+                    activeResolution = diag.activeInputSize,
+                    accelerationBackend = diag.accelerationMode,
                     tofSummary = latestTofSummary,
                     imuSample = hardwareConnectionManager.sensorData.value.imu,
                     activeHazard = hazard,
@@ -145,7 +183,7 @@ class SensorFusionEngine @Inject constructor(
         sensorJob = null
         cameraJob = null
         latestDetections = emptyList()
-        previousFrameLabels = emptySet()
+        byteTracker.reset()
         _snapshot.value = SensorFusionSnapshot(aiModelStatus = modelManager.diagnostics.value.status)
     }
 
@@ -158,26 +196,25 @@ class SensorFusionEngine @Inject constructor(
         val sensorState = hardwareConnectionManager.sensorData.value.connectionState
         val camState = hardwareConnectionManager.cameraMetrics.value.connectionState
 
+        if (modelStatus == AiModelStatus.MODEL_MISSING) {
+            reasons.add("YOLO26n model missing")
+        } else if (modelStatus == AiModelStatus.ERROR) {
+            reasons.add("AI inference error")
+        }
         if (mode == OperatingHardwareMode.PHONE_CAMERA_ONLY) {
-            reasons.add("Phone CameraX mode: external ToF/IMU hardware unavailable")
+            reasons.add("Phone Camera Only: external ToF/IMU unavailable")
         } else {
-            when (sensorState) {
-                ConnectionState.DISCONNECTED, ConnectionState.ERROR ->
-                    reasons.add("Distance/IMU sensors not connected")
-                ConnectionState.STALE ->
-                    reasons.add("Distance/IMU sensor data is stale")
-                else -> if (tofSummary != null && !tofSummary.isFresh) {
-                    reasons.add("ToF measurement freshness expired")
-                }
+            if (sensorState != ConnectionState.LIVE) {
+                reasons.add("ToF/IMU sensors ${sensorState.displayName.lowercase()}")
+            } else if (tofSummary != null && !tofSummary.isFresh) {
+                reasons.add("ToF readings stale")
             }
         }
-        if (camState == ConnectionState.DISCONNECTED || camState == ConnectionState.ERROR) {
-            reasons.add("Camera stream disconnected")
+        if (camState != ConnectionState.LIVE) {
+            reasons.add("Camera ${camState.displayName.lowercase()}")
         }
-        if (modelStatus == AiModelStatus.MODEL_MISSING) {
-            reasons.add("Local AI model missing (yolov8n.tflite) — ToF proximity only")
-        } else if (modelStatus == AiModelStatus.ERROR) {
-            reasons.add("Local AI inference error")
+        if (performanceProfileManager.snapshot.value.thermalStatusCode >= PerformanceProfileManager.THERMAL_MODERATE) {
+            reasons.add("Thermal throttling active (${performanceProfileManager.snapshot.value.thermalStatusLabel})")
         }
         return reasons
     }

@@ -62,6 +62,8 @@ fun HomeScreen(
     val latestHazard by viewModel.latestHazard.collectAsStateWithLifecycle()
     val detectorDiag by viewModel.detectorDiagnostics.collectAsStateWithLifecycle()
     val navState by viewModel.navigationState.collectAsStateWithLifecycle()
+    val perf by viewModel.performanceSnapshot.collectAsStateWithLifecycle()
+    val wakeState by viewModel.wakeWordState.collectAsStateWithLifecycle()
 
     val glassesConnected = sensorData.connectionState.isOperational || cameraMetrics.connectionState.isOperational
 
@@ -141,7 +143,8 @@ fun HomeScreen(
                         else -> "Not connected"
                     }
                 )
-                StatusTextRow("Local AI Model", detectorDiag.status.label)
+                StatusTextRow("Local AI Model", "${detectorDiag.status.label} (${perf.effectiveTier.name} ${perf.targetInputSize}p)")
+                StatusTextRow("Wake Word (\"Hey Smart Glasses\")", wakeState.label)
                 StatusTextRow(
                     "Bluetooth Earbuds",
                     if (audioStatus.bluetoothConnected) audioStatus.deviceName ?: "Connected" else "Not connected"

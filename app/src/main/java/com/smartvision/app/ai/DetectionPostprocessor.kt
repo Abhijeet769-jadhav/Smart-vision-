@@ -14,14 +14,17 @@ import kotlin.math.min
  * and head motion in [SensorFusionEngine].
  */
 object DirectionClassifier {
-    fun classify(normalizedBox: RectF): RelativeDirection {
-        val leftOverlap = overlap(normalizedBox.left, normalizedBox.right, 0f, 0.333f)
-        val centreOverlap = overlap(normalizedBox.left, normalizedBox.right, 0.333f, 0.667f)
-        val rightOverlap = overlap(normalizedBox.left, normalizedBox.right, 0.667f, 1.0f)
+    fun classify(normalizedBox: RectF, horizontalOffsetFraction: Float = 0f): RelativeDirection {
+        val leftBoundary = (0.333f + horizontalOffsetFraction).coerceIn(0.15f, 0.45f)
+        val rightBoundary = (0.667f + horizontalOffsetFraction).coerceIn(0.55f, 0.85f)
+
+        val leftOverlap = overlap(normalizedBox.left, normalizedBox.right, 0f, leftBoundary)
+        val centreOverlap = overlap(normalizedBox.left, normalizedBox.right, leftBoundary, rightBoundary)
+        val rightOverlap = overlap(normalizedBox.left, normalizedBox.right, rightBoundary, 1.0f)
 
         val cx = normalizedBox.centerX().coerceIn(0f, 1f)
         return when {
-            cx in 0.333f..0.667f && centreOverlap >= 0.10f -> RelativeDirection.CENTRE
+            cx in leftBoundary..rightBoundary && centreOverlap >= 0.10f -> RelativeDirection.CENTRE
             centreOverlap >= leftOverlap && centreOverlap >= rightOverlap -> RelativeDirection.CENTRE
             leftOverlap >= rightOverlap -> RelativeDirection.LEFT
             else -> RelativeDirection.RIGHT
@@ -55,7 +58,8 @@ class DetectionPostprocessor {
         confidenceThreshold: Float,
         iouThreshold: Float = 0.45f,
         maxDetections: Int = 20,
-        timestampElapsedMs: Long = 0L
+        timestampElapsedMs: Long = 0L,
+        horizontalOffsetFraction: Float = 0f
     ): List<DetectionResult> {
         val rawBoxes = mutableListOf<RawBox>()
 
@@ -119,7 +123,12 @@ class DetectionPostprocessor {
             }
         }
 
-        val kept = applyClassAwareNms(rawBoxes, iouThreshold, maxDetections)
+        val isPreNmsOutput = !transposedChannelsFirst && outputTensor.isNotEmpty() && outputTensor[0].size == 6
+        val kept = if (isPreNmsOutput) {
+            rawBoxes.sortedByDescending { it.confidence }.take(maxDetections)
+        } else {
+            applyClassAwareNms(rawBoxes, iouThreshold, maxDetections)
+        }
         return kept.mapIndexed { idx, box ->
             val rect = RectF(box.left, box.top, box.right, box.bottom)
             val label = labels.getOrElse(box.classIndex) { "object_${box.classIndex}" }
@@ -128,7 +137,7 @@ class DetectionPostprocessor {
                 label = label,
                 confidence = box.confidence,
                 boundingBoxNormalized = rect,
-                direction = DirectionClassifier.classify(rect),
+                direction = DirectionClassifier.classify(rect, horizontalOffsetFraction),
                 timestampElapsedMs = timestampElapsedMs
             )
         }

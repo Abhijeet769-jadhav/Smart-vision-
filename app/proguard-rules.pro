@@ -1,4 +1,11 @@
-# Keep LiteRT / TensorFlow Lite & MapLibre / Retrofit models
--keep class com.smartvision.app.data.navigation.remote.** { *; }
--keepattributes Signature
--keepattributes *Annotation*
+# Keep LiteRT / TensorFlow Lite / GPU delegates, sherpa-onnx JNI, Play Services, & Retrofit/Gson models
+-keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+-keep class org.tensorflow.lite.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-dontwarn org.tensorflow.lite.**
+-dontwarn com.google.ai.edge.litert.**
+-keep class com.smartvision.app.domain.models.** { *; }
+-keep class com.smartvision.app.data.** { *; }
+-dontwarn javax.annotation.**

@@ -7,21 +7,25 @@ import androidx.lifecycle.viewModelScope
 import com.smartvision.app.ai.ModelManager
 import com.smartvision.app.ai.SensorFusionEngine
 import com.smartvision.app.audio.BluetoothAudioManager
+import com.smartvision.app.audio.SherpaVoiceEngine
 import com.smartvision.app.audio.SpeechRecognitionManager
 import com.smartvision.app.audio.TextToSpeechManager
 import com.smartvision.app.connectivity.HardwareConnectionManager
 import com.smartvision.app.core.config.AppSettings
 import com.smartvision.app.core.config.AppThemeMode
+import com.smartvision.app.core.config.CameraToTofCalibration
 import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.config.PerformanceProfileMode
 import com.smartvision.app.core.config.WarningVerbosity
 import com.smartvision.app.core.config.WifiTopologyMode
+import com.smartvision.app.core.performance.PerformanceProfileManager
 import com.smartvision.app.core.permissions.PermissionHelper
 import com.smartvision.app.core.permissions.PermissionStatus
-import com.smartvision.app.domain.models.DestinationCandidate
 import com.smartvision.app.domain.models.LogSeverity
 import com.smartvision.app.domain.models.PlotSignal
 import com.smartvision.app.domain.repositories.SettingsRepository
+import com.smartvision.app.guidance.ConversationContextManager
 import com.smartvision.app.guidance.GuidanceEngine
 import com.smartvision.app.hardwarelab.HardwareTestManager
 import com.smartvision.app.hardwarelab.ReportExportFormat
@@ -48,11 +52,18 @@ class SmartVisionViewModel @Inject constructor(
     val bluetoothAudioManager: BluetoothAudioManager,
     val textToSpeechManager: TextToSpeechManager,
     val speechRecognitionManager: SpeechRecognitionManager,
-    val hardwareTestManager: HardwareTestManager
+    val sherpaVoiceEngine: SherpaVoiceEngine,
+    val conversationContextManager: ConversationContextManager,
+    val hardwareTestManager: HardwareTestManager,
+    val performanceProfileManager: PerformanceProfileManager
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val performanceSnapshot = performanceProfileManager.snapshot
+    val wakeWordState = sherpaVoiceEngine.wakeState
+    val conversationContextState = conversationContextManager.state
 
     private val _permissions = MutableStateFlow(PermissionHelper.checkStatus(appContext))
     val permissions: StateFlow<PermissionStatus> = _permissions.asStateFlow()
@@ -62,7 +73,6 @@ class SmartVisionViewModel @Inject constructor(
     val isScanning = hardwareConnectionManager.isScanning
     val latestCameraFrame = hardwareConnectionManager.latestCameraFrame
     val cameraMetrics = hardwareConnectionManager.cameraMetrics
-    val discoveredBleServices = hardwareConnectionManager.discoveredBleServices
 
     val fusionSnapshot = sensorFusionEngine.snapshot
     val isAssistanceActive = guidanceEngine.isWalkingAssistanceActive
@@ -73,7 +83,6 @@ class SmartVisionViewModel @Inject constructor(
     val detectorDiagnostics = modelManager.diagnostics
 
     val navigationState = navigationEngine.state
-    val searchResults = navigationEngine.searchResults
     val pendingConfirmation = navigationEngine.pendingConfirmation
     val recentDestinations = navigationEngine.recentDestinations
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
@@ -103,6 +112,7 @@ class SmartVisionViewModel @Inject constructor(
 
     fun refreshPermissions() {
         _permissions.value = PermissionHelper.checkStatus(appContext)
+        guidanceEngine.syncWakeWordLoop()
     }
 
     fun bindPhoneCameraLifecycle(owner: LifecycleOwner) {
@@ -119,8 +129,8 @@ class SmartVisionViewModel @Inject constructor(
         guidanceEngine.toggleWalkingAssistance()
     }
 
-    fun startBleScan() = viewModelScope.launch { hardwareConnectionManager.startBleScan() }
-    fun stopBleScan() = viewModelScope.launch { hardwareConnectionManager.stopBleScan() }
+    fun startGlassesScan() = viewModelScope.launch { hardwareConnectionManager.startGlassesScan() }
+    fun stopGlassesScan() = viewModelScope.launch { hardwareConnectionManager.stopGlassesScan() }
     fun connectGlasses(address: String? = null) = viewModelScope.launch { hardwareConnectionManager.connectGlasses(address) }
     fun disconnectGlasses() = viewModelScope.launch { hardwareConnectionManager.disconnectGlasses() }
     fun reconnectGlasses() = viewModelScope.launch { hardwareConnectionManager.reconnectGlasses() }
@@ -142,16 +152,16 @@ class SmartVisionViewModel @Inject constructor(
         viewModelScope.launch { guidanceEngine.processVoiceTranscript(text) }
     }
 
-    fun searchDestination(query: String) {
-        viewModelScope.launch { navigationEngine.searchDestinations(query) }
+    fun prepareDestination(query: String) {
+        navigationEngine.prepareDestination(query)
     }
 
-    fun selectDestination(candidate: DestinationCandidate) {
-        navigationEngine.selectCandidateForConfirmation(candidate)
+    fun confirmAndLaunchGoogleMaps() {
+        viewModelScope.launch { navigationEngine.startGoogleMapsWalking() }
     }
 
-    fun confirmNavigation() {
-        viewModelScope.launch { navigationEngine.confirmAndStartRoute() }
+    fun launchGoogleMapsDirect(query: String) {
+        viewModelScope.launch { navigationEngine.startGoogleMapsWalking(query = query) }
     }
 
     fun cancelConfirmation() = navigationEngine.cancelPendingConfirmation()
@@ -168,13 +178,16 @@ class SmartVisionViewModel @Inject constructor(
     fun setTtsPitch(pitch: Float) = viewModelScope.launch { settingsRepository.setTtsSpeechPitch(pitch) }
     fun setWarningVerbosity(verbosity: WarningVerbosity) = viewModelScope.launch { settingsRepository.setWarningVerbosity(verbosity) }
     fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { settingsRepository.setHapticFeedback(enabled) }
+    fun setHandsFreeWakeWord(enabled: Boolean) = viewModelScope.launch { settingsRepository.setHandsFreeWakeWord(enabled) }
+    fun setPerformanceProfile(profile: PerformanceProfileMode) = viewModelScope.launch { settingsRepository.setPerformanceProfile(profile) }
+    fun setPreferGpuAcceleration(enabled: Boolean) = viewModelScope.launch { settingsRepository.setPreferGpuAcceleration(enabled) }
+    fun setCalibration(calibration: CameraToTofCalibration) = viewModelScope.launch { settingsRepository.setCalibration(calibration) }
     fun setDetectionConfidence(conf: Float) = viewModelScope.launch { settingsRepository.setDetectionConfidence(conf) }
     fun setDistanceThresholds(thresholds: DistanceThresholdsCm) = viewModelScope.launch { settingsRepository.setDistanceThresholds(thresholds) }
     fun setAlertCooldown(ms: Long) = viewModelScope.launch { settingsRepository.setAlertCooldownMs(ms) }
     fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch { settingsRepository.setThemeMode(mode) }
     fun setHighContrast(enabled: Boolean) = viewModelScope.launch { settingsRepository.setHighContrast(enabled) }
     fun setLargeTypography(enabled: Boolean) = viewModelScope.launch { settingsRepository.setLargeTypography(enabled) }
-    fun setReducedMotion(enabled: Boolean) = viewModelScope.launch { settingsRepository.setReducedMotion(enabled) }
     fun setDeveloperMode(enabled: Boolean) = viewModelScope.launch { settingsRepository.setDeveloperMode(enabled) }
 
     // Hardware Testing Lab actions

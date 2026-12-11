@@ -12,8 +12,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.smartvision.app.core.config.AppSettings
 import com.smartvision.app.core.config.AppThemeMode
+import com.smartvision.app.core.config.CameraToTofCalibration
 import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.config.PerformanceProfileMode
+import com.smartvision.app.core.config.TofZoneMappingConfig
 import com.smartvision.app.core.config.WarningVerbosity
 import com.smartvision.app.core.config.WifiTopologyMode
 import com.smartvision.app.domain.repositories.SettingsRepository
@@ -39,6 +42,7 @@ class SettingsRepositoryImpl @Inject constructor(
         val TTS_PITCH = floatPreferencesKey("tts_pitch")
         val WARNING_VERBOSITY = stringPreferencesKey("warning_verbosity")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
+        val HANDS_FREE_WAKE = booleanPreferencesKey("hands_free_wake_word")
         val CONFIDENCE = floatPreferencesKey("detection_confidence")
         val CRIT_CM = intPreferencesKey("threshold_critical_cm")
         val WARN_CM = intPreferencesKey("threshold_warning_cm")
@@ -50,6 +54,12 @@ class SettingsRepositoryImpl @Inject constructor(
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
         val DEV_MODE = booleanPreferencesKey("developer_mode")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_completed")
+        val PERF_PROFILE = stringPreferencesKey("performance_profile")
+        val PREFER_GPU = booleanPreferencesKey("prefer_gpu")
+        val CAL_H_OFFSET = floatPreferencesKey("cal_horizontal_offset")
+        val CAL_FLIP_H = booleanPreferencesKey("cal_flip_h")
+        val CAL_FLIP_V = booleanPreferencesKey("cal_flip_v")
+        val CAL_MADGWICK_BETA = floatPreferencesKey("cal_madgwick_beta")
     }
 
     override val settings: Flow<AppSettings> = context.smartVisionDataStore.data.map { prefs ->
@@ -65,6 +75,9 @@ class SettingsRepositoryImpl @Inject constructor(
         val streamUrl = prefs[Keys.CAMERA_URL] ?: AppSettings.DEFAULT_ESP32_STREAM_URL
         val captureUrl = streamUrl.replace(":81/stream", "/capture").replace("/stream", "/capture")
 
+        val perfProfile = prefs[Keys.PERF_PROFILE]?.let { runCatching { PerformanceProfileMode.valueOf(it) }.getOrNull() }
+            ?: PerformanceProfileMode.AUTO
+
         AppSettings(
             hardwareMode = mode,
             esp32CameraUrl = streamUrl,
@@ -75,6 +88,7 @@ class SettingsRepositoryImpl @Inject constructor(
             ttsSpeechPitch = prefs[Keys.TTS_PITCH] ?: 1.0f,
             warningVerbosity = verbosity,
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
+            handsFreeWakeWordEnabled = prefs[Keys.HANDS_FREE_WAKE] ?: true,
             detectionConfidenceThreshold = prefs[Keys.CONFIDENCE] ?: 0.45f,
             distanceThresholdsCm = DistanceThresholdsCm(
                 criticalCm = prefs[Keys.CRIT_CM] ?: 50,
@@ -87,7 +101,17 @@ class SettingsRepositoryImpl @Inject constructor(
             largeTypographyMode = prefs[Keys.LARGE_TYPE] ?: false,
             reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
             developerModeEnabled = prefs[Keys.DEV_MODE] ?: false,
-            onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: false
+            onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: false,
+            performanceProfile = perfProfile,
+            preferGpuAcceleration = prefs[Keys.PREFER_GPU] ?: true,
+            calibration = CameraToTofCalibration(
+                horizontalOffsetFraction = prefs[Keys.CAL_H_OFFSET] ?: 0f,
+                madgwickBeta = prefs[Keys.CAL_MADGWICK_BETA] ?: 0.08f,
+                zoneMapping = TofZoneMappingConfig(
+                    flipHorizontal = prefs[Keys.CAL_FLIP_H] ?: false,
+                    flipVertical = prefs[Keys.CAL_FLIP_V] ?: false
+                )
+            )
         )
     }
 
@@ -161,5 +185,26 @@ class SettingsRepositoryImpl @Inject constructor(
 
     override suspend fun setOnboardingCompleted(completed: Boolean) {
         context.smartVisionDataStore.edit { it[Keys.ONBOARDING_DONE] = completed }
+    }
+
+    override suspend fun setHandsFreeWakeWord(enabled: Boolean) {
+        context.smartVisionDataStore.edit { it[Keys.HANDS_FREE_WAKE] = enabled }
+    }
+
+    override suspend fun setPerformanceProfile(profile: PerformanceProfileMode) {
+        context.smartVisionDataStore.edit { it[Keys.PERF_PROFILE] = profile.name }
+    }
+
+    override suspend fun setPreferGpuAcceleration(enabled: Boolean) {
+        context.smartVisionDataStore.edit { it[Keys.PREFER_GPU] = enabled }
+    }
+
+    override suspend fun setCalibration(calibration: CameraToTofCalibration) {
+        context.smartVisionDataStore.edit {
+            it[Keys.CAL_H_OFFSET] = calibration.horizontalOffsetFraction.coerceIn(-0.3f, 0.3f)
+            it[Keys.CAL_FLIP_H] = calibration.zoneMapping.flipHorizontal
+            it[Keys.CAL_FLIP_V] = calibration.zoneMapping.flipVertical
+            it[Keys.CAL_MADGWICK_BETA] = calibration.madgwickBeta.coerceIn(0.01f, 0.5f)
+        }
     }
 }

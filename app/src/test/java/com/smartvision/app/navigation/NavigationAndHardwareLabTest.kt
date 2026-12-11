@@ -2,19 +2,22 @@ package com.smartvision.app.navigation
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.smartvision.app.BuildConfig
-import com.smartvision.app.connectivity.BleManager
+import com.smartvision.app.core.config.PerformanceProfileMode
 import com.smartvision.app.core.network.LocalNetworkGuard
+import com.smartvision.app.core.performance.PerformanceProfileManager
+import com.smartvision.app.connectivity.WifiSensorProvider
+import com.smartvision.app.data.repositories.SettingsRepositoryImpl
 import com.smartvision.app.domain.models.ComponentTestResult
 import com.smartvision.app.domain.models.ComponentTestStatus
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.DiagnosticCommand
 import com.smartvision.app.domain.models.GeoPoint
 import com.smartvision.app.domain.models.HardwareSelfTestReport
-import com.smartvision.app.domain.models.RouteStep
-import com.smartvision.app.domain.models.WalkingRoute
-import com.smartvision.app.guidance.VoiceIntentParser
 import com.smartvision.app.domain.models.VoiceIntentType
+import com.smartvision.app.guidance.ActionPreconditionContext
+import com.smartvision.app.guidance.ConversationContextManager
+import com.smartvision.app.guidance.ValidatedActionRegistry
+import com.smartvision.app.guidance.VoiceIntentParser
 import com.smartvision.app.hardwarelab.DiagnosticReportExporter
 import com.smartvision.app.hardwarelab.ReportExportFormat
 import kotlinx.coroutines.runBlocking
@@ -32,19 +35,28 @@ import org.robolectric.annotation.Config
 class NavigationAndHardwareLabTest {
 
     @Test
-    fun parsesAllRequiredVoiceCommandsDeterministically() {
+    fun hybridNlpParsesExactAndFuzzyVoiceCommandsDeterministically() {
         val parser = VoiceIntentParser()
 
         assertEquals(VoiceIntentType.START_WALKING_ASSISTANCE, parser.parse("Start walking assistance").intent)
         assertEquals(VoiceIntentType.STOP_WALKING_ASSISTANCE, parser.parse("Stop walking assistance").intent)
 
-        val nav1 = parser.parse("Take me to College Library")
+        val nav1 = parser.parse("Hey Smart Glasses, take me to College Library")
         assertEquals(VoiceIntentType.START_NAVIGATION, nav1.intent)
         assertEquals("College library", nav1.destination)
 
-        val nav2 = parser.parse("I want to go to Main Gate")
-        assertEquals(VoiceIntentType.START_NAVIGATION, nav2.intent)
-        assertEquals("Main gate", nav2.destination)
+        val gmaps = parser.parse("Open Google Maps to Central Station")
+        assertEquals(VoiceIntentType.OPEN_GOOGLE_MAPS, gmaps.intent)
+        assertEquals("Central station", gmaps.destination)
+
+        val prof = parser.parse("Switch to Lite mode")
+        assertEquals(VoiceIntentType.SET_PROFILE, prof.intent)
+        assertEquals("LITE", prof.slots["profile"])
+
+        // Fuzzy Hybrid NLP recovery on slightly noisy transcript
+        val fuzzy = parser.parse("open googl maps")
+        assertEquals(VoiceIntentType.OPEN_GOOGLE_MAPS, fuzzy.intent)
+        assertEquals("hybrid_fuzzy", fuzzy.parserSource)
 
         assertEquals(VoiceIntentType.WHERE_AM_I, parser.parse("Where am I?").intent)
         assertEquals(VoiceIntentType.REPEAT_INSTRUCTION, parser.parse("Repeat instruction").intent)
@@ -60,54 +72,80 @@ class NavigationAndHardwareLabTest {
     }
 
     @Test
-    fun tracksRouteProgressOffRouteAndArrival() {
-        val origin = GeoPoint(18.5200, 73.8500)
-        val mid = GeoPoint(18.5210, 73.8500)
-        val dest = GeoPoint(18.5220, 73.8500)
-        val route = WalkingRoute(
-            destinationName = "Library",
-            destinationPoint = dest,
-            polyline = listOf(origin, mid, dest),
-            steps = listOf(
-                RouteStep(0, "Walk north", 111.0, 90.0, mid),
-                RouteStep(1, "Arrive at Library", 111.0, 90.0, dest)
-            ),
-            totalDistanceMeters = 222.0,
-            estimatedDurationSeconds = 180.0,
-            providerName = "OpenRouteService"
+    fun conversationContextAndActionRegistryValidatePreconditions() {
+        val ctxMgr = ConversationContextManager()
+        val parser = VoiceIntentParser()
+        val registry = ValidatedActionRegistry()
+
+        ctxMgr.recordDestinationFocus("Main Gate", awaitingConfirmation = true, nowElapsedMs = 1_000L)
+        val bareMaps = parser.parse("Open Google Maps")
+        val resolved = ctxMgr.resolveWithContext(bareMaps, nowElapsedMs = 5_000L)
+        assertEquals("Main Gate", resolved.destination)
+
+        // Precondition check: deny START_WALKING_ASSISTANCE when Wi-Fi glasses disconnected
+        val blocked = registry.validate(
+            parser.parse("Start walking assistance"),
+            ActionPreconditionContext(
+                locationPermissionGranted = true,
+                hasGlassesOrPhoneCameraReady = false,
+                hasPendingDestinationConfirmation = false
+            )
         )
-
-        val onRoute = RouteProgressTracker.evaluateProgress(GeoPoint(18.5205, 73.8500), route, 0)
-        assertFalse(onRoute.isOffRoute)
-        assertFalse(onRoute.arrived)
-
-        val offRoute = RouteProgressTracker.evaluateProgress(GeoPoint(18.5205, 73.8510), route, 0)
-        assertTrue(offRoute.isOffRoute)
-
-        val arrived = RouteProgressTracker.evaluateProgress(dest, route, 1)
-        assertTrue(arrived.arrived)
+        assertFalse(blocked?.accepted ?: true)
     }
 
     @Test
-    fun parsesOpenRouteServiceGeoJsonAndGeocode() {
-        val client = OpenRouteServiceClient()
-        val geoJson = """
-            {
-              "features": [{
-                "geometry": {"coordinates": [[73.85, 18.52], [73.851, 18.521]]},
-                "properties": {
-                  "summary": {"distance": 150.5, "duration": 120.0},
-                  "segments": [{
-                    "steps": [{"instruction": "Turn left", "distance": 150.5, "duration": 120.0, "way_points": [0, 1], "type": 0}]
-                  }]
-                }
-              }]
-            }
-        """.trimIndent()
-        val route = client.parseDirectionsGeoJson(geoJson, "Library", GeoPoint(18.521, 73.851))
-        assertEquals(2, route.polyline.size)
-        assertEquals("Turn left", route.steps.first().instruction)
-        assertEquals(150.5, route.totalDistanceMeters, 0.1)
+    fun googleMapsLauncherBuildsOfficialWalkingNavigationUri() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val launcher = GoogleMapsNavigationLauncher(ctx)
+
+        val uri = launcher.buildOfficialWalkingUri("College Library", null).toString()
+        assertTrue(uri.startsWith("google.navigation:q="))
+        assertTrue(uri.contains("mode=w"))
+
+        val coordUri = launcher.buildOfficialWalkingUri(null, GeoPoint(18.5204, 73.8567)).toString()
+        assertTrue(coordUri.contains("18.5204"))
+        assertTrue(coordUri.contains("mode=w"))
+
+        val blankRes = launcher.launchWalkingNavigation("  ", null)
+        assertFalse(blankRes.launched)
+    }
+
+    @Test
+    fun adaptivePerformanceProfilesRespondToRamAndThermalApi() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val mgr = PerformanceProfileManager(ctx, SettingsRepositoryImpl(ctx))
+
+        // 4GB phone + nominal thermal -> LITE/BALANCED; >=8GB 8-core -> PERFORMANCE 640p GPU
+        val perfHigh = mgr.resolveForInputs(
+            requested = PerformanceProfileMode.AUTO,
+            preferGpu = true,
+            thermalStatus = 0,
+            totalRamMb = 8_192L,
+            availableRamMb = 4_000L,
+            batteryPercent = 80,
+            isCharging = false,
+            cpuCores = 8
+        )
+        assertEquals(PerformanceProfileMode.PERFORMANCE, perfHigh.effectiveTier)
+        assertEquals(640, perfHigh.targetInputSize)
+        assertTrue(perfHigh.allowGpuDelegate)
+
+        // Thermal severe forces LITE 320p + throttled interval + CPU fallback
+        val perfThermal = mgr.resolveForInputs(
+            requested = PerformanceProfileMode.PERFORMANCE,
+            preferGpu = true,
+            thermalStatus = PerformanceProfileManager.THERMAL_SEVERE,
+            totalRamMb = 8_192L,
+            availableRamMb = 4_000L,
+            batteryPercent = 80,
+            isCharging = false,
+            cpuCores = 8
+        )
+        assertEquals(PerformanceProfileMode.LITE, perfThermal.effectiveTier)
+        assertEquals(320, perfThermal.targetInputSize)
+        assertFalse(perfThermal.allowGpuDelegate)
+        assertTrue(perfThermal.targetInferenceIntervalMs >= 500L)
     }
 
     @Test
@@ -126,8 +164,8 @@ class NavigationAndHardwareLabTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val exporter = DiagnosticReportExporter(ctx)
         val report = HardwareSelfTestReport(
-            generatedAtIso = "2026-12-09T10:00:00Z",
-            testModeLabel = "Real Hardware (Wi-Fi)",
+            generatedAtIso = "2026-12-11T10:00:00Z",
+            testModeLabel = "SmartVision Glasses (Wi-Fi :81/:82)",
             firmwareVersion = "1.0.0",
             results = listOf(
                 ComponentTestResult("VL53L5CX ToF", ComponentTestStatus.PASS, details = "Valid=64/64")
@@ -149,34 +187,11 @@ class NavigationAndHardwareLabTest {
     }
 
     @Test
-    fun enforcesManualBleConnectionAndRejectsUnconfiguredRouting() = runBlocking {
+    fun wifiProviderStartsDisconnectedWithoutFakeDevices() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val bleManager = BleManager(ctx)
+        val wifiProvider = WifiSensorProvider(ctx)
 
-        assertEquals(ConnectionState.DISCONNECTED, bleManager.sensorData.value.connectionState)
-        assertTrue(bleManager.discoveredDevices.value.isEmpty())
-
-        // Attempting connect without selecting a discovered device address must never connect
-        bleManager.connect(null)
-        assertFalse(bleManager.sensorData.value.connectionState.isOperational)
-        bleManager.connect("   ")
-        assertFalse(bleManager.sensorData.value.connectionState.isOperational)
-        bleManager.reconnect()
-        assertFalse(bleManager.sensorData.value.connectionState.isOperational)
-
-        val orsClient = OpenRouteServiceClient()
-        if (BuildConfig.ORS_API_KEY.isBlank()) {
-            assertFalse(orsClient.hasApiKey())
-            val searchRes = orsClient.searchDestinations("College Library", null)
-            assertTrue(searchRes.isFailure)
-            assertTrue(searchRes.exceptionOrNull()?.message?.contains("ORS_API_KEY") == true)
-
-            val routeRes = orsClient.buildWalkingRoute(
-                GeoPoint(18.5200, 73.8500),
-                GeoPoint(18.5220, 73.8500),
-                "College Library"
-            )
-            assertTrue(routeRes.isFailure)
-        }
+        assertEquals(ConnectionState.DISCONNECTED, wifiProvider.sensorData.value.connectionState)
+        assertTrue(wifiProvider.discoveredDevices.value.isEmpty())
     }
 }

@@ -1,32 +1,36 @@
-# SmartVision V1.0 — Software Architecture
+# SmartVision — Upgraded Software Architecture
 
 ## Architectural Pattern
-SmartVision follows **MVVM + Clean Architecture** with unidirectional data flow (`StateFlow` / `SharedFlow`), Kotlin Coroutines, and **Hilt** dependency injection.
+SmartVision follows **MVVM + Clean Architecture** with unidirectional data flow (`StateFlow` / `SharedFlow`), Kotlin Coroutines, and **Hilt** dependency injection, built with Jetpack Compose and Material 3 targeting Android 10+ (API 29+, target/compile SDK 35) and smartphones with >=4 GB RAM.
 
 ## Layer & Package Breakdown (`com.smartvision.app`)
-- `core/`: App configuration (`AppConfig`, `BleProtocolConfig`), runtime permission manager, network routing helpers (`LocalNetworkGuard`, Wi-Fi/internet coexistence), and diagnostics utilities.
-- `domain/`: Pure Kotlin domain models (`SensorFrame`, `TofFrame`, `ImuSample`, `DetectionResult`, `ObstacleHazard`, `AudioAlert`, `NavigationState`, `HardwareTestReport`, `ConnectionState`) and provider/repository interfaces.
+- `core/`:
+  - `AppConfig`: Default Wi-Fi glasses endpoint (`192.168.4.1`, `:81/stream`, `:82/api/sensors`), adaptive YOLO26n INT8 resolution config, ByteTrack & sensor-fusion timing, and safety thresholds.
+  - `PerformanceProfileManager`: Monitors Android `PowerManager.ThermalStatus` (Android 10+ Thermal API), battery status, and system memory (`ActivityManager.MemoryInfo`) to dynamically select `LITE` (320px), `BALANCED` (416px), or `PERFORMANCE` (640px) profiles and adaptive frame throttling intervals.
+  - `PermissionHelper`, `LocalNetworkGuard`, `DiagnosticsLogger`: Runtime permissions (Wi-Fi/network, Location, Camera, Microphone, `BLUETOOTH_CONNECT` for earbuds only — glasses BLE permissions removed) and Wi-Fi/cellular coexistence helpers.
+- `domain/`: Pure Kotlin domain models (`SensorFrame`, `TofFrame`, `ImuSample`, `DetectionResult`, `ObstacleHazard`, `AudioAlert`, `NavigationState`, `HardwareTestReport`, `ConnectionState`, `PerformanceTelemetry`) and repository/provider interfaces.
 - `connectivity/`:
-  - `BleManager`: Android BLE GATT scanning, connection, MTU negotiation, notification subscription, auto-reconnect with bounded backoff, RSSI/packet loss tracking.
-  - `SensorPacketDecoder`: Binary protocol parser + fragmentation reassembly + CRC-8 validation.
-  - `WifiCameraManager`: HTTP MJPEG/JPEG streaming client with private-IP enforcement, frame timestamping, FPS/dropped-frame metrics, and latest-frame emission.
-  - `HardwareConnectionManager`: Unified facade switching cleanly between Real Hardware, Phone Camera, and explicitly labeled Simulation providers.
+  - `WifiSensorProvider`: Connects manually to XIAO ESP32-S3 Sense over Wi-Fi (`:82/api/sensors`), parses HTTP JSON telemetry (`cameraReady`, `imuReady`, `tofReady`, 6-axis `accelerometer`/`gyroscope`, 64-zone VL53L5CX `distanceZones`, `nearestDistanceMM`), and supports user-initiated local IP/subnet discovery.
+  - `WifiCameraManager`: HTTP MJPEG/JPEG streaming client (`:81/stream`, `/capture`) with private-IP enforcement, frame timestamping, measured FPS/dropped-frame tracking, and latest-frame emission.
+  - `TofProcessor`: VL53L5CX 8×8 zone processor with invalid-zone filtering, single-zone outlier rejection, **Adaptive EMA** smoothing (faster alpha on large distance jumps), relative closing-speed (m/s) calculation, and Time-To-Collision (TTC) estimation.
+  - `ImuFilter`: 6-DoF **Madgwick quaternion filter** (`beta` calibration, zero-reference reset, stationary gyro bias calibration, accelerometer/gyroscope pitch & roll estimation).
+  - `HardwareConnectionManager`: Unified facade managing manual Wi-Fi glasses connectivity and Phone CameraX test mode.
 - `ai/`:
-  - `ModelManager` & `ObjectDetector`: Google LiteRT (`Interpreter`) YOLOv8n inference with letterboxing, normalization, NMS, CPU/NNAPI/GPU fallback, and explicit missing-model state (never fabricates detections).
-  - `DirectionClassifier`: Maps bounding boxes into `LEFT` (0–33%), `CENTRE` (33–66%), `RIGHT` (66–100%) and aligns with calibrated ToF zones.
-  - `SensorFusionEngine`: Synchronizes camera detections, VL53L5CX distances, and LSM6DS0 complementary-filtered roll/pitch with freshness checks, association uncertainty handling, and independent proximity warnings.
+  - `ObjectDetector` & `ModelManager`: **Google LiteRT** (`1.4.2`) runtime running **YOLO26n INT8** (`yolo26n_320_int8.tflite`, `yolo26n_416_int8.tflite`, `yolo26n_640_int8.tflite`) with automatic GPU delegate selection (`litert-gpu`) and 4-thread CPU XNNPACK fallback.
+  - `DetectionPostprocessor` & `DirectionClassifier`: Decodes YOLO26n NMS-free `[1, 300, 6]` output tensors (plus fallback support for raw multi-anchor tensors), classifies `LEFT` / `CENTRE` / `RIGHT` relative directions, and applies calibrated FOV projection.
+  - `tracking/ByteTracker`: Pure-Kotlin multi-object tracker using two-stage high/low-confidence IoU matching, linear velocity prediction, and persistent `trackId` assignment across frames.
+  - `ObstacleAnalyzer` & `SensorFusionEngine`: Synchronizes camera detections (with `trackId`), calibrated spatial ToF zones, relative closing-speed / TTC, and Madgwick head-rotation rate for dynamic risk assessment (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) and independent proximity fallback alerts when vision is occluded or rapid head movement occurs.
 - `audio/`:
-  - `BluetoothAudioManager`: Detects connected A2DP/SCO/BLE audio devices, routes communication microphone, monitors disconnects.
-  - `TextToSpeechManager`, `SpeechRecognitionManager`, `AudioPriorityManager`: Priority queue (`P0`..`P4`) with interruption, cooldowns, expiration, and navigation resumption.
+  - `SherpaVoiceEngine`: Offline voice pipeline bundled via `sherpa-onnx-static-link-onnxruntime-2.0.4.aar` combining **Silero VAD** (`silero_vad.int8.onnx`), **Keyword Spotting** (`"Hey Smart Glasses"` via Sherpa Zipformer int8), and **Offline Speech Recognition** (Moonshine tiny quantized `.ort`).
+  - `SpeechRecognitionManager`: Uses `SherpaVoiceEngine` offline first, with Android on-device `SpeechRecognizer` fallback.
+  - `BluetoothAudioManager`, `TextToSpeechManager`, `AudioPriorityManager`: Bluetooth earbuds audio routing/monitoring, Android TTS, and unified P0–P4 priority interruption queue with deduplication and cooldowns.
 - `guidance/`:
-  - `GuidanceEngine`: Central arbiter merging AI/ToF hazards, GPS navigation steps, connectivity/audio errors, and voice responses.
-  - `VoiceIntentParser`: Deterministic offline intent parser supporting walking, navigation, status, and confirmation commands.
+  - `GuidanceEngine`: Central arbiter merging obstacle hazards, Google Maps navigation launch events, audio/hardware state changes, and hands-free voice actions with **Adaptive Inference Scheduling**.
+  - `VoiceIntentParser`: **Hybrid NLP** parser combining deterministic command rules with normalized Levenshtein/token fuzzy matching.
+  - `ConversationContextManager` & `ValidatedActionRegistry`: Stateful multi-turn confirmation/slot dialog management (`Confirm`, `Cancel`, `Repeat`) and schema-validated action dispatch.
 - `navigation/`:
-  - `LocationManager`: Native Android `LocationManager` (`GPS_PROVIDER` / `FUSED_PROVIDER`) with accuracy monitoring.
-  - `OpenRouteServiceClient` & `GeocodingService`: Pedestrian (`foot-walking`) routing and geocoding, plus explicitly labeled `MockNavigationProvider` when offline or unconfigured.
-  - `NavigationEngine` & `RouteProgressTracker`: Step progression, remaining distance/ETA, off-route detection, and rerouting.
-- `hardwarelab/`:
-  - Individual component testers (`BoardTester`, `CameraTester`, `TofSensorTester`, `ImuTester`, `BluetoothTester`, `WifiTester`, `AudioTester`, `PowerMonitor`), `SerialMonitorManager`, `SerialPlotterManager`, `DiagnosticCommandManager`, `SelfTestRunner`, and `DiagnosticReportExporter` (TXT/CSV/JSON).
-- `simulation/`: Explicitly labeled mock providers (`MockSensorProvider`, `MockCameraProvider`, `MockNavigationProvider`, `MockDiagnosticProvider`).
-- `services/`: `WalkingAssistanceService` and `NavigationForegroundService` for continuous background operation with persistent notifications.
-- `presentation/`: Material 3 accessible Jetpack Compose screens (12 screens) with high-contrast and TalkBack semantics.
+  - `LocationManager`: **Google Fused Location Provider** (`play-services-location`) with native Android `LocationManager` fallback.
+  - `GoogleMapsNavigationLauncher` & `NavigationEngine`: Launches official Google Maps pedestrian walking navigation (`google.navigation:q=<dest>&mode=w`, zero paid APIs) while keeping SmartVision walking assistance active via foreground services.
+- `hardwarelab/`: Real hardware diagnostic testers (`BoardTester`, `CameraTester`, `TofSensorTester`, `ImuTester`, `WifiTester`, `AudioTester`, `PowerMonitor`), `SerialMonitorManager`, `SerialPlotterManager`, `SelfTestRunner`, and TXT/CSV/JSON `DiagnosticReportExporter`.
+- `services/`: `WalkingAssistanceService` and `NavigationForegroundService` for concurrent background operation.
+- `presentation/`: Material 3 accessible Jetpack Compose screens with full TalkBack support, dark/light/high-contrast themes, and hardware calibration controls.

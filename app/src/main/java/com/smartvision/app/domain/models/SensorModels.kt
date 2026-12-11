@@ -72,7 +72,13 @@ data class TofRegionSummary(
     val validZoneCount: Int,
     val totalZones: Int = 64,
     val isFresh: Boolean,
-    val provenance: DataProvenance
+    val provenance: DataProvenance,
+    val leftClosingSpeedMps: Float = 0f,
+    val centreClosingSpeedMps: Float = 0f,
+    val rightClosingSpeedMps: Float = 0f,
+    val maxClosingSpeedMps: Float = 0f,
+    val minTimeToCollisionSec: Float? = null,
+    val timestampElapsedMs: Long = 0L
 )
 
 /**

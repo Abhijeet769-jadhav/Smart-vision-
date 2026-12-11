@@ -21,16 +21,9 @@ object PermissionHelper {
 
     fun requiredBluetoothPermissions(): List<String> =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            listOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_CONNECT
-            )
+            listOf(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
-            listOf(
-                Manifest.permission.BLUETOOTH,
-                Manifest.permission.BLUETOOTH_ADMIN,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            )
+            emptyList()
         }
 
     fun requiredLocationPermissions(): List<String> = listOf(

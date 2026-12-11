@@ -9,11 +9,15 @@ import android.os.VibratorManager
 import com.smartvision.app.ai.SensorFusionEngine
 import com.smartvision.app.audio.AudioPriorityManager
 import com.smartvision.app.audio.BluetoothAudioManager
+import com.smartvision.app.audio.SherpaVoiceEngine
 import com.smartvision.app.audio.SpeechRecognitionManager
 import com.smartvision.app.audio.TextToSpeechManager
 import com.smartvision.app.connectivity.HardwareConnectionManager
 import com.smartvision.app.core.config.AppSettings
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.config.PerformanceProfileMode
+import com.smartvision.app.core.performance.PerformanceProfileManager
+import com.smartvision.app.core.permissions.PermissionHelper
 import com.smartvision.app.domain.models.AudioPriority
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.NavigationStatus
@@ -21,6 +25,7 @@ import com.smartvision.app.domain.models.ObstacleHazard
 import com.smartvision.app.domain.models.VoiceIntent
 import com.smartvision.app.domain.models.VoiceIntentType
 import com.smartvision.app.domain.repositories.SettingsRepository
+import com.smartvision.app.navigation.GoogleMapsNavigationLauncher
 import com.smartvision.app.navigation.NavigationEngine
 import com.smartvision.app.services.NavigationForegroundService
 import com.smartvision.app.services.WalkingAssistanceService
@@ -38,25 +43,23 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
 
-/**
- * Central SmartVision guidance engine coordinating:
- * - Simultaneous Walking Assistance (local AI + ToF + IMU) and GPS Navigation
- * - Audio priority scheduling (P0 critical/failure -> P4 status) + haptic alerts
- * - Deterministic voice command execution & confirmation flows
- * - Manual hardware connection policy (never auto-connects Bluetooth/ESP32)
- */
 @Singleton
 class GuidanceEngine @Inject constructor(
     @ApplicationContext private val context: Context,
     private val hardwareConnectionManager: HardwareConnectionManager,
     private val sensorFusionEngine: SensorFusionEngine,
     private val navigationEngine: NavigationEngine,
+    private val googleMapsLauncher: GoogleMapsNavigationLauncher,
+    private val voiceIntentParser: VoiceIntentParser,
+    private val conversationContext: ConversationContextManager,
+    private val actionRegistry: ValidatedActionRegistry,
+    private val alertManager: AlertManager,
+    private val audioPriorityManager: AudioPriorityManager,
     private val bluetoothAudioManager: BluetoothAudioManager,
     private val textToSpeechManager: TextToSpeechManager,
     private val speechRecognitionManager: SpeechRecognitionManager,
-    private val audioPriorityManager: AudioPriorityManager,
-    private val alertManager: AlertManager,
-    private val voiceIntentParser: VoiceIntentParser,
+    private val sherpaVoiceEngine: SherpaVoiceEngine,
+    private val performanceProfileManager: PerformanceProfileManager,
     private val settingsRepository: SettingsRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -79,6 +82,20 @@ class GuidanceEngine @Inject constructor(
     private var previousBtConnected: Boolean = false
 
     init {
+        sherpaVoiceEngine.setListeners(
+            onWakeWord = {
+                speakStatus("wake_ack", "Listening.")
+            },
+            onCommand = { transcript ->
+                scope.launch {
+                    processVoiceTranscript(transcript)
+                }
+            },
+            onFallbackError = { msg, _ ->
+                speakStatus("voice_retry", msg)
+            }
+        )
+
         scope.launch {
             settingsRepository.settings.collect { s ->
                 latestSettings = s
@@ -86,12 +103,14 @@ class GuidanceEngine @Inject constructor(
                 textToSpeechManager.setSpeechPitch(s.ttsSpeechPitch)
                 audioPriorityManager.defaultCooldownMs = s.alertCooldownMs
                 audioPriorityManager.criticalCooldownMs = s.criticalCooldownMs
+                syncWakeWordLoop(s.handsFreeWakeWordEnabled)
             }
         }
         scope.launch {
             textToSpeechManager.lastSpokenText.collect { text ->
                 if (text.isNotBlank()) {
                     _lastSpokenResponse.value = text
+                    conversationContext.recordAssistantResponse(text)
                 }
             }
         }
@@ -112,10 +131,18 @@ class GuidanceEngine @Inject constructor(
             navigationEngine.state.collect { navState ->
                 if (navState.status == NavigationStatus.NAVIGATING) {
                     startServiceCompat(NavigationForegroundService::class.java)
-                } else if (navState.status == NavigationStatus.IDLE || navState.status == NavigationStatus.ARRIVED) {
+                } else if (navState.status == NavigationStatus.IDLE || navState.status == NavigationStatus.ERROR) {
                     stopServiceCompat(NavigationForegroundService::class.java)
                 }
             }
+        }
+    }
+
+    fun syncWakeWordLoop(enabled: Boolean = latestSettings.handsFreeWakeWordEnabled) {
+        if (enabled && PermissionHelper.checkStatus(context).microphoneGranted) {
+            sherpaVoiceEngine.startHandsFreeLoop()
+        } else {
+            sherpaVoiceEngine.stopHandsFreeLoop()
         }
     }
 
@@ -134,10 +161,9 @@ class GuidanceEngine @Inject constructor(
                 }
             }
         } else if (!sensorConnected && !camConnected) {
-            // Strict manual hardware connection: never auto-connect BLE/glasses here
             alertManager.emitAlert(
                 "assist_not_connected",
-                "SmartVision glasses are not connected. Connect your device to start environmental assistance.",
+                "SmartVision Wi-Fi glasses are not connected. Connect your device to start environmental assistance.",
                 AudioPriority.P4_STATUS
             )
             return
@@ -147,7 +173,6 @@ class GuidanceEngine @Inject constructor(
         startServiceCompat(WalkingAssistanceService::class.java)
         sensorFusionEngine.start()
         observeFusionAndConnectivity()
-
         alertManager.emitAlert("assist_start", "Walking assistance started.", AudioPriority.P4_STATUS)
     }
 
@@ -184,10 +209,25 @@ class GuidanceEngine @Inject constructor(
     }
 
     suspend fun processVoiceTranscript(transcript: String): VoiceIntent {
-        val intent = voiceIntentParser.parse(transcript, latestSettings.languageCode)
-        _lastInterpretedIntent.value = intent
-        executeVoiceIntent(intent)
-        return intent
+        val parsed = voiceIntentParser.parse(transcript, latestSettings.languageCode)
+        val resolved = conversationContext.resolveWithContext(parsed)
+        _lastInterpretedIntent.value = resolved
+
+        val preconditions = ActionPreconditionContext(
+            locationPermissionGranted = PermissionHelper.checkStatus(context).locationGranted,
+            hasGlassesOrPhoneCameraReady = hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY ||
+                hardwareConnectionManager.sensorData.value.connectionState.isOperational ||
+                hardwareConnectionManager.cameraMetrics.value.connectionState.isOperational,
+            hasPendingDestinationConfirmation = navigationEngine.pendingConfirmation.value != null
+        )
+        val blocked = actionRegistry.validate(resolved, preconditions)
+        if (blocked != null && !blocked.accepted) {
+            speakStatus(blocked.dedupKey, blocked.spokenMessage)
+            return resolved
+        }
+
+        executeVoiceIntent(resolved)
+        return resolved
     }
 
     private suspend fun executeVoiceIntent(intent: VoiceIntent) {
@@ -195,45 +235,64 @@ class GuidanceEngine @Inject constructor(
             VoiceIntentType.START_WALKING_ASSISTANCE -> startWalkingAssistance()
             VoiceIntentType.STOP_WALKING_ASSISTANCE -> stopWalkingAssistance()
 
-            VoiceIntentType.START_NAVIGATION -> {
-                val dest = intent.destination
+            VoiceIntentType.OPEN_GOOGLE_MAPS -> {
+                val dest = intent.destination ?: conversationContext.state.value.activeDestination
                 if (dest.isNullOrBlank()) {
-                    speakStatus("nav_prompt_dest", "Please say a destination, for example, take me to College Library.")
+                    speakStatus("maps_missing_dest", "Say open Google Maps followed by a destination name.")
                 } else {
-                    val results = navigationEngine.searchDestinations(dest)
-                    val top = results.firstOrNull()
-                    if (top != null) {
+                    conversationContext.recordDestinationFocus(dest, awaitingConfirmation = false)
+                    val launched = googleMapsLauncher.launchWalkingNavigation(dest)
+                    if (launched.launched) {
                         speakStatus(
-                            "nav_confirm",
-                            "Found ${top.name}. Say yes to start navigation, or no to cancel."
+                            "maps_launched",
+                            "Launching Google Maps walking navigation to $dest. Obstacle assistance stays ready."
                         )
                     } else {
-                        val err = navigationEngine.state.value.errorMessage
-                        speakStatus("nav_not_found", err ?: "Could not find destination $dest.")
+                        speakStatus("maps_err", launched.errorMessage ?: "Unable to open Google Maps.")
                     }
                 }
             }
 
+            VoiceIntentType.START_NAVIGATION -> {
+                val dest = intent.destination
+                if (dest.isNullOrBlank()) {
+                    speakStatus("nav_prompt_dest", "Say a destination, for example, take me to College Library.")
+                } else {
+                    conversationContext.recordDestinationFocus(dest, awaitingConfirmation = true)
+                    // Launch official Google Maps walking navigation directly when confirmed or ready
+                    val msg = "Ready to navigate to $dest in Google Maps. Say yes to launch, or no to cancel."
+                    navigationEngine.prepareDestination(dest)
+                    speakStatus("nav_confirm", msg)
+                }
+            }
+
             VoiceIntentType.CONFIRM_YES -> {
-                if (navigationEngine.pendingConfirmation.value != null) {
-                    navigationEngine.confirmAndStartRoute()
+                val pending = navigationEngine.pendingDestinationQuery.value
+                    ?: conversationContext.state.value.activeDestination
+                if (!pending.isNullOrBlank()) {
+                    conversationContext.clearDestinationConfirmation()
+                    val result = navigationEngine.startGoogleMapsWalking(pending)
+                    if (result.launched) {
+                        speakStatus("maps_confirm_go", "Launching Google Maps walking directions to $pending.")
+                    } else {
+                        speakStatus("maps_confirm_err", result.errorMessage ?: "Could not launch Google Maps.")
+                    }
                 } else {
                     speakStatus("nothing_confirm", "Nothing awaiting confirmation.")
                 }
             }
 
             VoiceIntentType.CONFIRM_NO, VoiceIntentType.CANCEL -> {
-                if (navigationEngine.pendingConfirmation.value != null) {
-                    navigationEngine.cancelPendingConfirmation()
-                    speakStatus("nav_cancelled", "Destination cancelled.")
-                } else if (navigationEngine.state.value.status == NavigationStatus.NAVIGATING) {
-                    navigationEngine.stopNavigation()
-                } else {
-                    speakStatus("cancelled", "Cancelled.")
-                }
+                conversationContext.clearDestinationConfirmation()
+                navigationEngine.stopNavigation()
+                speakStatus("nav_cancelled", "Cancelled.")
             }
 
-            VoiceIntentType.STOP_NAVIGATION -> navigationEngine.stopNavigation()
+            VoiceIntentType.STOP_NAVIGATION -> {
+                conversationContext.clearDestinationConfirmation()
+                navigationEngine.stopNavigation()
+            }
+
             VoiceIntentType.REPEAT_INSTRUCTION -> navigationEngine.repeatInstruction()
 
             VoiceIntentType.WHERE_AM_I -> {
@@ -244,19 +303,17 @@ class GuidanceEngine @Inject constructor(
                     val lon = String.format(Locale.US, "%.4f", loc.point.longitude)
                     "Current location latitude $lat, longitude $lon, accuracy ${loc.accuracyMeters.roundToInt()} metres."
                 } else {
-                    "GPS location is not available yet."
+                    "GPS location is waiting for fix."
                 }
                 speakStatus("where_am_i", msg)
             }
 
             VoiceIntentType.HOW_FAR_DESTINATION -> {
-                val nav = navigationEngine.state.value
-                val msg = if (nav.status == NavigationStatus.NAVIGATING) {
-                    val dist = nav.remainingDistanceMeters.roundToInt()
-                    val mins = (nav.remainingEtaSeconds / 60.0).roundToInt().coerceAtLeast(1)
-                    "Destination is approximately $dist metres away, about $mins minutes walking."
+                val dest = conversationContext.state.value.activeDestination
+                val msg = if (!dest.isNullOrBlank()) {
+                    "Walking navigation for $dest is managed in Google Maps."
                 } else {
-                    "No active walking route."
+                    "No active walking destination."
                 }
                 speakStatus("how_far", msg)
             }
@@ -280,10 +337,9 @@ class GuidanceEngine @Inject constructor(
             }
 
             VoiceIntentType.CONNECT_GLASSES -> {
-                // Manual device selection required; instruct user rather than auto-connecting
                 speakStatus(
                     "connect_glasses_manual",
-                    "Open Devices and scan to select your SmartVision glasses before connecting."
+                    "Open Devices to scan and connect your SmartVision Wi-Fi glasses."
                 )
             }
 
@@ -294,22 +350,52 @@ class GuidanceEngine @Inject constructor(
                 val btText = if (bt.bluetoothConnected) "connected" else "not connected"
                 speakStatus(
                     "device_status",
-                    "Glasses sensors ${sensorState.displayName}. Camera ${camState.displayName}. Bluetooth earbuds $btText."
+                    "Wi-Fi glasses sensors ${sensorState.displayName}. Camera ${camState.displayName}. Bluetooth earbuds $btText."
                 )
             }
 
             VoiceIntentType.CHECK_BATTERY -> {
-                val pct = hardwareConnectionManager.sensorData.value.telemetry?.batteryPercent
-                val msg = if (pct != null) {
-                    "Smart glasses battery is $pct percent."
-                } else {
-                    "Battery telemetry unsupported by firmware."
+                val phonePct = performanceProfileManager.snapshot.value.batteryPercent
+                val glassesPct = hardwareConnectionManager.sensorData.value.telemetry?.batteryPercent
+                val msg = buildString {
+                    if (glassesPct != null) {
+                        append("Glasses battery $glassesPct percent. ")
+                    } else {
+                        append("Glasses battery telemetry unsupported by firmware. ")
+                    }
+                    if (phonePct != null) {
+                        append("Phone battery $phonePct percent.")
+                    }
                 }
-                speakStatus("battery_status", msg)
+                speakStatus("battery_status", msg.trim())
+            }
+
+            VoiceIntentType.SET_PROFILE -> {
+                val target = intent.slots["profile"]?.let { runCatching { PerformanceProfileMode.valueOf(it) }.getOrNull() }
+                if (target != null) {
+                    settingsRepository.setPerformanceProfile(target)
+                    speakStatus("set_profile", "Switched performance profile to ${target.label}.")
+                }
+            }
+
+            VoiceIntentType.READ_PERFORMANCE -> {
+                val perf = performanceProfileManager.snapshot.value
+                val diag = sensorFusionEngine.snapshot.value
+                speakStatus(
+                    "read_perf",
+                    "Profile ${perf.effectiveTier.name.lowercase()} at ${perf.targetInputSize}p, thermal ${perf.thermalStatusLabel}, AI backend ${diag.accelerationBackend}."
+                )
+            }
+
+            VoiceIntentType.HELP -> {
+                speakStatus(
+                    "voice_help",
+                    "You can say: Start walking assistance, What is ahead, Take me to College Library, Open Google Maps, Where am I, Check device status, or Switch to Lite mode."
+                )
             }
 
             VoiceIntentType.UNKNOWN -> {
-                speakStatus("unknown_cmd", "Command not recognized. Say what is ahead, take me to a destination, or check device status.")
+                speakStatus("unknown_cmd", "Command not recognized. Say help for available commands.")
             }
         }
     }
@@ -322,6 +408,7 @@ class GuidanceEngine @Inject constructor(
                 sensorFusionEngine.snapshot.collect { snap ->
                     _latestHazard.value = snap.activeHazard
                     snap.activeHazard?.let { hazard ->
+                        conversationContext.recordHazard(hazard.spokenMessage)
                         val sent = alertManager.emitAlert(
                             dedupKey = "hazard_${hazard.riskLevel.name}_${hazard.direction?.name ?: "NONE"}",
                             message = hazard.spokenMessage,
@@ -349,7 +436,7 @@ class GuidanceEngine @Inject constructor(
                     } else if (previousSensorState != ConnectionState.STALE && state == ConnectionState.STALE) {
                         alertManager.emitAlert(
                             dedupKey = "sensor_stale",
-                            message = "Sensor data is stale. Check glasses connection.",
+                            message = "Sensor data is stale. Check Wi-Fi glasses connection.",
                             priority = AudioPriority.P0_CRITICAL
                         )
                     }

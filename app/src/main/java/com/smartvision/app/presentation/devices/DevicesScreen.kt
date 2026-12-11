@@ -55,7 +55,6 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
 
     val derivedHost = runCatching { URI(cameraUrlInput.trim()).host }.getOrNull() ?: "192.168.4.1"
     val isWifiSensorMode = settings.hardwareMode == OperatingHardwareMode.REAL_HARDWARE_WIFI
-    val isBleMode = settings.hardwareMode == OperatingHardwareMode.REAL_HARDWARE
 
     Column(
         modifier = Modifier
@@ -81,9 +80,9 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Bluetooth, contentDescription = null)
+                        Icon(Icons.Default.Wifi, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Smart Glasses (XIAO ESP32-S3)", fontWeight = FontWeight.Bold)
+                        Text("Smart Glasses (Wi-Fi Sensors)", fontWeight = FontWeight.Bold)
                     }
                     ConnectionStatusBadge(sensorData.connectionState)
                 }
@@ -97,7 +96,7 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { if (isScanning) viewModel.stopBleScan() else viewModel.startBleScan() },
+                        onClick = { if (isScanning) viewModel.stopGlassesScan() else viewModel.startGlassesScan() },
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(if (isScanning) "Stop Scanning" else "Scan for Devices")
@@ -110,7 +109,7 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
                                 viewModel.connectGlasses(selectedAddress)
                             }
                         },
-                        enabled = sensorData.connectionState.isOperational || !isBleMode || selectedAddress != null,
+                        enabled = sensorData.connectionState.isOperational || isWifiSensorMode || selectedAddress != null,
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(if (sensorData.connectionState.isOperational) "Disconnect" else "Connect")
@@ -150,7 +149,7 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
                                     Text(dev.address, style = MaterialTheme.typography.bodySmall)
                                 }
                                 Text(
-                                    if (dev.rssi != 0) "${dev.rssi} dBm" else "Wi-Fi",
+                                    if (dev.signalDbm != 0) "${dev.signalDbm} dBm" else "Wi-Fi",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }

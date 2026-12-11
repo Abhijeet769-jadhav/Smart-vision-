@@ -41,7 +41,7 @@ fun AboutSmartVisionScreen() {
 
         InfoCard(
             title = "About the Project",
-            body = "SmartVision is an AI-powered wearable assistive technology designed to improve environmental awareness and support independent mobility for blind and visually impaired individuals. It combines computer vision, multizone distance sensing, motion sensing, voice assistance and GPS navigation into a smartphone-connected wearable system."
+            body = "SmartVision is an AI-powered wearable assistive technology designed to improve environmental awareness and support independent mobility for blind and visually impaired individuals. It combines on-device computer vision, multi-object tracking, multizone distance sensing, Madgwick motion analysis, offline voice assistance, and Google Maps walking navigation."
         )
 
         InfoCard(
@@ -62,48 +62,47 @@ fun AboutSmartVisionScreen() {
         InfoCard(
             title = "Key Features",
             body = """
-                • Real-time AI object detection (On-device LiteRT YOLOv8n)
-                • Multizone obstacle distance sensing (VL53L5CX 8x8 ToF — awaiting physical calibration)
-                • Motion and orientation analysis (LSM6DS0 6-axis IMU — awaiting physical calibration)
-                • Intelligent audio warnings (P0–P4 priority scheduler + haptic alerts)
-                • Hands-free voice interaction (Android SpeechRecognizer + deterministic intent parser)
-                • Pedestrian GPS navigation (Android LocationManager + OpenRouteService + MapLibre — requires ORS_API_KEY)
-                • Wireless hardware connectivity (BLE GATT & Wi-Fi HTTP/MJPEG — awaiting physical ESP32-S3 testing)
-                • Hardware diagnostics (Hardware Testing Lab, Serial Monitor, Serial Plotter)
-                • Accessible application interface (TalkBack, High Contrast, Large Text, >=48dp touch targets)
+                • Real-time AI object detection & tracking (YOLO26n INT8 via Google LiteRT + ByteTrack, adaptive 320/416/640 with GPU/CPU acceleration)
+                • Multizone obstacle distance sensing & closing-speed / TTC risk estimation (VL53L5CX 8x8 ToF + Adaptive EMA)
+                • Motion & head-rotation stabilization (LSM6DS0 6-axis Madgwick AHRS filter)
+                • Hands-free offline voice interaction ("Hey Smart Glasses" KWS + Moonshine ASR via sherpa-onnx + Hybrid NLP + Context Manager)
+                • Pedestrian navigation (Fused Location Provider + Google Maps Android Intents, concurrent obstacle monitoring)
+                • Adaptive performance profiles (Lite / Balanced / Performance driven by Android Thermal API, RAM, and battery)
+                • Wi-Fi hardware connectivity for glasses (:81 MJPEG, :82 HTTP JSON) and Bluetooth earbuds for audio/mic
+                • Hardware Testing Lab, calibration controls, Serial Monitor, Serial Plotter, and diagnostics
             """.trimIndent()
         )
 
         InfoCard(
             title = "How SmartVision Works",
-            body = "SmartVision glasses capture environmental images and sensor measurements. The data is transmitted wirelessly to the Android smartphone, where local AI and sensor fusion process the information. The application provides audio feedback through connected earbuds to help users understand their surroundings."
+            body = "SmartVision glasses stream MJPEG video and HTTP JSON distance/motion telemetry over Wi-Fi to the Android smartphone. On-device LiteRT YOLO26n + ByteTrack + calibrated spatial-temporal fusion compute dynamic obstacle hazards and speak prioritized P0–P4 warnings through Bluetooth earbuds."
         )
 
         InfoCard(
             title = "Technologies Used",
-            body = "Artificial Intelligence • Computer Vision • Internet of Things • Embedded Systems • YOLOv8n • Google LiteRT • Bluetooth Low Energy • Wi-Fi • GPS • OpenRouteService • MapLibre • Android • Kotlin • Jetpack Compose"
+            body = "YOLO26n INT8 • Google LiteRT (GPU/CPU) • ByteTrack • Adaptive EMA • Madgwick AHRS • sherpa-onnx KWS & ASR • Hybrid NLP • Android Thermal API • Wi-Fi MJPEG & HTTP JSON • Bluetooth Audio • Fused Location Provider • Google Maps Intents • Kotlin • Jetpack Compose • Hilt • Room • DataStore"
         )
 
         InfoCard(
             title = "Hardware Components",
             body = """
-                • Seeed Studio XIAO ESP32-S3 Sense
-                • Integrated ESP32 Camera
-                • VL53L5CX Multizone ToF Distance Sensor
-                • LSM6DS0 Accelerometer and Gyroscope
-                • Two 480 mAh, 3.7 V LiPo Batteries + USB-C Charging Module + Physical ON/OFF Switch
-                • Android Smartphone & Bluetooth Earbuds
+                • Seeed Studio XIAO ESP32-S3 Sense (Wi-Fi MJPEG & HTTP JSON telemetry)
+                • Integrated ESP32 Camera (OV3660)
+                • VL53L5CX 8x8 Multizone ToF Distance Sensor
+                • LSM6DS0 6-Axis Accelerometer and Gyroscope
+                • Dual 480 mAh 3.7 V LiPo Batteries + USB-C Charging Module + ON/OFF Switch
+                • Android Smartphone (2021+, Android 10+, >= 4 GB RAM) & Bluetooth Earbuds
             """.trimIndent()
         )
 
         InfoCard(
             title = "Privacy",
-            body = "Camera object detection executes locally on the smartphone using Google LiteRT—no camera images are sent to external cloud AI APIs. Camera, microphone, location, and Bluetooth permissions are used strictly for live perception, voice commands, pedestrian navigation, and hardware communication. Note that pedestrian GPS routing (OpenRouteService), map tile fetching (when configured), and system speech services may use internet connectivity when online."
+            body = "Object detection (LiteRT) and voice recognition (sherpa-onnx) execute locally on the smartphone—no camera frames or voice recordings are uploaded to external AI APIs. Launching Google Maps hands off only the destination query to the official Google Maps app."
         )
 
         InfoCard(
             title = "Safety Information",
-            body = "SmartVision is a supplemental assistive technology. It does not replace a white cane, guide dog or professional mobility training. It never asserts that a path is safe or clear, and does not detect stairs, curbs, potholes, or drop-offs."
+            body = "SmartVision is an experimental supplemental assistive technology. It does not replace a white cane, guide dog, or professional mobility training, never guarantees safe walking paths, and cannot reliably detect stairs, curbs, potholes, or transparent glass barriers."
         )
 
         InfoCard(
@@ -112,8 +111,7 @@ fun AboutSmartVisionScreen() {
                 • Application Name: SmartVision
                 • Version: ${BuildConfig.VERSION_NAME}
                 • Build Code: ${BuildConfig.VERSION_CODE}
-                • Development Status: Functional Prototype (Hardware integration in progress)
-                • Open-Source Components: Kotlin, Jetpack Compose, AndroidX, Hilt, OkHttp, Retrofit, MapLibre Android SDK, Google LiteRT, Ultralytics YOLOv8n (AGPL-3.0 / Ultralytics license).
+                • Open-Source Components: Kotlin, Jetpack Compose, AndroidX, Hilt, OkHttp, Retrofit, Google LiteRT, sherpa-onnx (Apache-2.0), Ultralytics YOLO26n (AGPL-3.0 / Ultralytics Enterprise license).
             """.trimIndent()
         )
     }

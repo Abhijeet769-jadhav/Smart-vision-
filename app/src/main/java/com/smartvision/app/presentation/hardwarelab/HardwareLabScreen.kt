@@ -23,7 +23,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -103,7 +105,7 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                 Text("Mode: ${settings.hardwareMode.label}", style = MaterialTheme.typography.bodySmall)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("BLE: ")
+                        Text("Sensors: ")
                         ConnectionStatusBadge(sensorFrame.connectionState)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -143,15 +145,15 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LabTileButton("IMU Test", Modifier.weight(1f)) { viewModel.runSingleComponentTest("imu") }
-            LabTileButton("Bluetooth Test", Modifier.weight(1f)) { viewModel.runSingleComponentTest("ble") }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LabTileButton("Wi-Fi Test", Modifier.weight(1f)) { viewModel.runSingleComponentTest("wifi") }
-            LabTileButton("Audio Test", Modifier.weight(1f)) { viewModel.runSingleComponentTest("audio") }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LabTileButton("Audio Test", Modifier.weight(1f)) { viewModel.runSingleComponentTest("audio") }
             LabTileButton("Board PING", Modifier.weight(1f)) { viewModel.runSingleComponentTest("board") }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LabTileButton("Power / Battery", Modifier.weight(1f)) { viewModel.runSingleComponentTest("power") }
+            LabTileButton("Zero IMU Ref", Modifier.weight(1f)) { viewModel.zeroImuReference() }
         }
 
         lastSingleTest?.let { res ->
@@ -179,11 +181,63 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                 singleLine = true,
                 modifier = Modifier.weight(1f)
             )
-            OutlinedButton(
+                OutlinedButton(
                 onClick = { viewModel.runSingleComponentTest("tof", knownDistanceCm = knownDistanceInput.toIntOrNull()) },
                 modifier = Modifier.defaultMinSize(minHeight = 52.dp)
             ) {
                 Text("Verify ToF")
+            }
+        }
+
+        // Hardware Calibration (Camera-to-ToF Spatial Alignment & Madgwick Beta)
+        Card(modifier = Modifier.fillMaxWidth()) {
+            val cal = settings.calibration
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Spatial-Temporal & IMU Calibration", fontWeight = FontWeight.Bold)
+                Text("Camera-to-ToF Horizontal Offset: ${"%.2f".format(cal.horizontalOffsetFraction)}", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = cal.horizontalOffsetFraction,
+                    onValueChange = { viewModel.setCalibration(cal.copy(horizontalOffsetFraction = it)) },
+                    valueRange = -0.25f..0.25f
+                )
+                Text("Madgwick AHRS Gain (beta): ${"%.2f".format(cal.madgwickBeta)}", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = cal.madgwickBeta,
+                    onValueChange = { viewModel.setCalibration(cal.copy(madgwickBeta = it)) },
+                    valueRange = 0.02f..0.25f
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Flip ToF Left / Right")
+                    Switch(
+                        checked = cal.zoneMapping.flipHorizontal,
+                        onCheckedChange = {
+                            viewModel.setCalibration(cal.copy(zoneMapping = cal.zoneMapping.copy(flipHorizontal = it)))
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Flip ToF Top / Bottom")
+                    Switch(
+                        checked = cal.zoneMapping.flipVertical,
+                        onCheckedChange = {
+                            viewModel.setCalibration(cal.copy(zoneMapping = cal.zoneMapping.copy(flipVertical = it)))
+                        }
+                    )
+                }
+                OutlinedButton(
+                    onClick = { viewModel.calibrateImuStationary() },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Calibrate LSM6DS0 Gyro Bias (Stationary)")
+                }
             }
         }
 

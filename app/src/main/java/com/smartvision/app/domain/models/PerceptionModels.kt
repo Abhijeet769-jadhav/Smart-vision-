@@ -44,8 +44,12 @@ data class DetectionResult(
     val confidence: Float,
     val boundingBoxNormalized: RectF,
     val direction: RelativeDirection,
+    val trackId: Int? = null,
+    val boxExpansionRatePerSec: Float = 0f,
     val associatedDistanceMm: Int? = null,
     val distanceCertain: Boolean = false,
+    val closingSpeedMps: Float? = null,
+    val timeToCollisionSec: Float? = null,
     val timestampElapsedMs: Long = 0L
 )
 
@@ -55,6 +59,8 @@ data class ObstacleHazard(
     val objectLabel: String?,
     val distanceMm: Int?,
     val distanceReliable: Boolean,
+    val closingSpeedMps: Float? = null,
+    val timeToCollisionSec: Float? = null,
     val spokenMessage: String,
     val priority: AudioPriority,
     val sourceProvenance: DataProvenance,
@@ -63,6 +69,9 @@ data class ObstacleHazard(
 
 data class SensorFusionSnapshot(
     val detections: List<DetectionResult> = emptyList(),
+    val activeTrackCount: Int = 0,
+    val activeResolution: Int = 416,
+    val accelerationBackend: String = "CPU",
     val tofSummary: TofRegionSummary? = null,
     val imuSample: ImuSample? = null,
     val activeHazard: ObstacleHazard? = null,
@@ -75,6 +84,6 @@ data class SensorFusionSnapshot(
 enum class AiModelStatus(val label: String) {
     NOT_INITIALIZED("Not Initialized"),
     READY("Model Ready (LiteRT)"),
-    MODEL_MISSING("Model File Missing (yolov8n.tflite)"),
+    MODEL_MISSING("Model File Missing (YOLO26n INT8)"),
     ERROR("Inference Error")
 }

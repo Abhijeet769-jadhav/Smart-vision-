@@ -96,7 +96,8 @@ fun LiveCameraAiScreen(viewModel: SmartVisionViewModel) {
                     if (metrics.width > 0) "Resolution: ${metrics.width}x${metrics.height} | FPS: ${"%.1f".format(metrics.fps)} | Dropped: ${metrics.droppedFrames}"
                     else "Resolution: Unavailable | FPS: -- | Dropped: ${metrics.droppedFrames}"
                 )
-                Text("AI Status: ${diag.status.label} | Latency: ${if (diag.lastInferenceMs > 0) "${diag.lastInferenceMs} ms" else "N/A"} | AI FPS: ${"%.1f".format(diag.aiFps)}")
+                Text("AI Status: ${diag.status.label} | YOLO26n ${diag.activeInputSize}p ${diag.quantization} | ${diag.accelerationMode}")
+                Text("Tracks: ${snapshot.activeTrackCount} | Latency: ${if (diag.lastInferenceMs > 0) "${diag.lastInferenceMs} ms" else "N/A"} | AI FPS: ${"%.1f".format(diag.aiFps)}")
             }
         }
 
@@ -122,14 +123,16 @@ fun LiveCameraAiScreen(viewModel: SmartVisionViewModel) {
                     ) {
                         Column {
                             Text(
-                                "${det.label.replaceFirstChar { it.uppercase() }} (${(det.confidence * 100).toInt()}%)",
+                                "${det.label.replaceFirstChar { it.uppercase() }} (${(det.confidence * 100).toInt()}%)" +
+                                    (det.trackId?.let { " #$it" } ?: ""),
                                 fontWeight = FontWeight.Bold
                             )
                             Text("Direction: ${det.direction.name}", style = MaterialTheme.typography.bodySmall)
                         }
                         Text(
                             text = if (det.distanceCertain && det.associatedDistanceMm != null) {
-                                "${"%.2f".format(det.associatedDistanceMm / 1000f)} m (${det.associatedDistanceMm} mm)"
+                                val ttc = det.timeToCollisionSec?.let { " | TTC ${"%.1f".format(it)}s" } ?: ""
+                                "${"%.2f".format(det.associatedDistanceMm / 1000f)} m$ttc"
                             } else {
                                 "Dist uncertain"
                             },

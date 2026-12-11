@@ -53,33 +53,6 @@ class BoardTester @Inject constructor(
 }
 
 @Singleton
-class BluetoothTester @Inject constructor(
-    private val hardwareConnectionManager: HardwareConnectionManager,
-    private val commandManager: DiagnosticCommandManager
-) {
-    suspend fun runBleTest(): ComponentTestResult {
-        val frame = hardwareConnectionManager.sensorData.value
-        if (frame.connectionState == ConnectionState.DISCONNECTED) {
-            return ComponentTestResult(
-                componentName = "BLE Connectivity",
-                status = ComponentTestStatus.NOT_CONNECTED,
-                details = "BLE device not connected."
-            )
-        }
-        val ping = commandManager.execute(DiagnosticCommand.PING)
-        val rssi = frame.rssiDbm?.let { "$it dBm" } ?: "Measurement unavailable"
-        val mtu = frame.negotiatedMtu?.toString() ?: "Measurement unavailable"
-        val ok = frame.connectionState.isOperational && ping.status == "OK"
-        return ComponentTestResult(
-            componentName = "BLE Connectivity",
-            status = if (ok) ComponentTestStatus.PASS else ComponentTestStatus.FAIL,
-            details = "State=${frame.connectionState.displayName}, RSSI=$rssi, MTU=$mtu, Rate=${"%.1f".format(frame.packetRateHz)} Hz, Loss=${"%.1f".format(frame.estimatedPacketLossPercent)}%",
-            measuredLatencyMs = ping.latencyMs
-        )
-    }
-}
-
-@Singleton
 class WifiTester @Inject constructor(
     private val hardwareConnectionManager: HardwareConnectionManager,
     private val navigationEngine: NavigationEngine

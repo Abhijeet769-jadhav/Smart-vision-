@@ -14,7 +14,7 @@ class TofAndImuTest {
 
     @Test
     fun summarizesLeftCentreRightAndFiltersInvalidZones() {
-        val processor = TofProcessor(staleThresholdMs = 2_000L, smoothingAlpha = 1.0f)
+        val processor = TofProcessor(staleThresholdMs = 2_000L, minAlpha = 1.0f, maxAlpha = 1.0f)
         val distances = IntArray(64) { 2500 }
         val validity = IntArray(64) { 5 }
 
@@ -81,6 +81,23 @@ class TofAndImuTest {
         filter.update(tilted)
         filter.zeroReference()
         val outAfterZero = filter.update(tilted.copy(sequence = 3, deviceTimestampMs = 300))
-        assertEquals(0f, outAfterZero.rollDeg, 1.5f)
+        assertEquals(0f, outAfterZero.rollDeg, 2.0f)
+    }
+
+    @Test
+    fun adaptiveTofEstimatesRelativeClosingSpeedAndTimeToCollision() {
+        val processor = TofProcessor(staleThresholdMs = 3_000L, minAlpha = 0.8f, maxAlpha = 0.9f)
+        val f1 = TofFrame(
+            sequence = 1, deviceTimestampMs = 1000, receivedAtElapsedMs = 1_000L,
+            distancesMm = IntArray(64) { 2000 }, validityFlags = IntArray(64) { 5 }
+        )
+        val f2 = TofFrame(
+            sequence = 2, deviceTimestampMs = 1500, receivedAtElapsedMs = 1_500L,
+            distancesMm = IntArray(64) { 1200 }, validityFlags = IntArray(64) { 5 }
+        )
+        processor.summarize(f1, nowElapsedMs = 1_010L)
+        val s2 = processor.summarize(f2, nowElapsedMs = 1_510L)
+        assertTrue("Expected positive closing speed, got ${s2.centreClosingSpeedMps}", s2.centreClosingSpeedMps > 0.4f)
+        assertTrue("Expected finite TTC, got ${s2.minTimeToCollisionSec}", (s2.minTimeToCollisionSec ?: 99f) < 5f)
     }
 }

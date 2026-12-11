@@ -31,10 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.smartvision.app.BuildConfig
 import com.smartvision.app.core.config.AppThemeMode
 import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.config.PerformanceProfileMode
 import com.smartvision.app.core.config.WarningVerbosity
 import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.SectionHeading
@@ -48,6 +48,7 @@ fun SettingsScreen(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
+    val perf by viewModel.performanceSnapshot.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -74,7 +75,6 @@ fun SettingsScreen(
                 }
                 SwitchSetting("High Contrast Mode", settings.highContrastMode) { viewModel.setHighContrast(it) }
                 SwitchSetting("Large Text Support", settings.largeTypographyMode) { viewModel.setLargeTypography(it) }
-                SwitchSetting("Reduced Motion", settings.reducedMotion) { viewModel.setReducedMotion(it) }
                 SwitchSetting("Haptic Hazard Feedback", settings.hapticFeedbackEnabled) { viewModel.setHapticFeedback(it) }
             }
         }
@@ -83,6 +83,9 @@ fun SettingsScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Voice & Audio", fontWeight = FontWeight.Bold)
+                SwitchSetting("Hands-Free \"Hey Smart Glasses\" Wake Word", settings.handsFreeWakeWordEnabled) {
+                    viewModel.setHandsFreeWakeWord(it)
+                }
                 Text("Speech Rate: ${"%.1f".format(settings.ttsSpeechRate)}x")
                 Slider(
                     value = settings.ttsSpeechRate,
@@ -115,10 +118,29 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Assistance Preferences
+        // 3. Assistance & Performance Profiles
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Assistance Preferences", fontWeight = FontWeight.Bold)
+                Text("Assistance & Performance Profile", fontWeight = FontWeight.Bold)
+                Text(
+                    "Active Tier: ${perf.effectiveTier.name} (${perf.targetInputSize}p) | Thermal: ${perf.thermalStatusLabel}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                PerformanceProfileMode.entries.forEach { profile ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = settings.performanceProfile == profile,
+                            onClick = { viewModel.setPerformanceProfile(profile) }
+                        )
+                        Text(profile.label, modifier = Modifier.weight(1f))
+                    }
+                }
+                SwitchSetting("Prefer GPU Acceleration", settings.preferGpuAcceleration) {
+                    viewModel.setPreferGpuAcceleration(it)
+                }
                 Text("AI Detection Confidence: ${(settings.detectionConfidenceThreshold * 100).toInt()}%")
                 Slider(
                     value = settings.detectionConfidenceThreshold,
@@ -152,7 +174,7 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Device Settings
+        // 4. Device Settings (Wi-Fi Glasses vs Phone Camera Testing)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Device Settings", fontWeight = FontWeight.Bold)
@@ -173,33 +195,16 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Navigation Settings
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Navigation Settings", fontWeight = FontWeight.Bold)
-                Text(
-                    text = if (BuildConfig.ORS_API_KEY.isNotBlank()) "OpenRouteService API: Configured"
-                    else "OpenRouteService API: Not configured (set ORS_API_KEY in local.properties)",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    text = if (BuildConfig.MAPLIBRE_STYLE_URL.isNotBlank()) "MapLibre Tiles: Configured"
-                    else "MapLibre Tiles: Not configured (set MAPLIBRE_STYLE_URL in local.properties)",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-
-        // 6. Privacy & Permissions
+        // 5. Privacy & Permissions
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Privacy & Permissions", fontWeight = FontWeight.Bold)
                 Text(
-                    "Permissions — BLE: ${yesNo(permissions.bluetoothGranted)}, Location: ${yesNo(permissions.locationGranted)}, Mic: ${yesNo(permissions.microphoneGranted)}, Camera: ${yesNo(permissions.cameraGranted)}",
+                    "Permissions — BT Audio: ${yesNo(permissions.bluetoothGranted)}, Location: ${yesNo(permissions.locationGranted)}, Mic: ${yesNo(permissions.microphoneGranted)}, Camera: ${yesNo(permissions.cameraGranted)}",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    "Camera frames are processed locally on-device with Google LiteRT. No images or mic recordings are uploaded to cloud AI.",
+                    "Vision (YOLO26n LiteRT) and voice command recognition (sherpa-onnx) execute locally on-device with zero external AI servers.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 OutlinedButton(
@@ -211,7 +216,7 @@ fun SettingsScreen(
             }
         }
 
-        // 7. Hardware Testing Lab
+        // 6. Hardware Testing Lab
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SwitchSetting("Developer Mode", settings.developerModeEnabled) {
@@ -232,18 +237,18 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Default.BugReport, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Developer Diagnostics")
+                        Text("Performance & Diagnostics")
                     }
                 } else {
                     Text(
-                        "Enable Developer Mode to access the Hardware Testing Lab and Diagnostics.",
+                        "Enable Developer Mode to access Hardware Testing Lab, Calibration, and Thermal Diagnostics.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
         }
 
-        // 8. About SmartVision
+        // 7. About SmartVision
         Button(
             onClick = onOpenAbout,
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 54.dp)
@@ -258,7 +263,7 @@ fun SettingsScreen(
 private fun yesNo(granted: Boolean): String = if (granted) "Granted" else "Needed"
 
 @Composable
-private fun SwitchSetting(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun SwitchSetting(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -266,7 +271,7 @@ private fun SwitchSetting(label: String, checked: Boolean, onCheckedChange: (Boo
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Text(label, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }

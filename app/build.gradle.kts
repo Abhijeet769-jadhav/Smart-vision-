@@ -1,18 +1,9 @@
-import java.util.Properties
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
-}
-
-val localProps = Properties().apply {
-    val file = rootProject.file("local.properties")
-    if (file.exists()) {
-        file.inputStream().use { load(it) }
-    }
 }
 
 android {
@@ -27,20 +18,19 @@ android {
         versionName = "1.0.0-prototype"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        val orsKey = localProps.getProperty("ORS_API_KEY", "").trim()
-        val mapStyleUrl = localProps.getProperty("MAPLIBRE_STYLE_URL", "").trim()
-        buildConfigField("String", "ORS_API_KEY", "\"$orsKey\"")
-        buildConfigField("String", "MAPLIBRE_STYLE_URL", "\"$mapStyleUrl\"")
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
         }
     }
 
@@ -59,7 +49,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("tflite", "lite")
+        noCompress += listOf("tflite", "lite", "onnx", "ort")
     }
 
     testOptions {
@@ -104,6 +94,10 @@ dependencies {
 
     implementation(libs.litert)
     implementation(libs.litert.support)
+    implementation(libs.litert.gpu)
+    implementation(libs.litert.gpu.api)
+    implementation(libs.play.services.location)
+    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
 
     implementation(libs.okhttp)
     implementation(libs.okhttp.logging)
@@ -116,8 +110,6 @@ dependencies {
     ksp(libs.androidx.room.compiler)
 
     implementation(libs.androidx.datastore.preferences)
-
-    implementation(libs.maplibre.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

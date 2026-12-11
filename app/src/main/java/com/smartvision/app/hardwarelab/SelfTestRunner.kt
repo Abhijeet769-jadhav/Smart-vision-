@@ -23,7 +23,6 @@ class SelfTestRunner @Inject constructor(
     private val hardwareConnectionManager: HardwareConnectionManager,
     private val settingsRepository: SettingsRepository,
     private val boardTester: BoardTester,
-    private val bluetoothTester: BluetoothTester,
     private val wifiTester: WifiTester,
     private val cameraTester: CameraTester,
     private val tofSensorTester: TofSensorTester,
@@ -48,7 +47,6 @@ class SelfTestRunner @Inject constructor(
 
         val results = mutableListOf<ComponentTestResult>()
         results.add(boardTester.runBoardTest())
-        results.add(bluetoothTester.runBleTest())
         results.add(wifiTester.runWifiTest(settings.esp32CameraUrl))
         results.add(cameraTester.runCameraTest())
         results.add(tofSensorTester.runTofCheck())

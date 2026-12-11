@@ -1,7 +1,7 @@
 package com.smartvision.app.domain.models
 
 /**
- * Audio priority model per SmartVision V1.0 specification:
+ * Audio priority model:
  * P0: Critical proximity warning or essential assistance failure
  * P1: Important obstacle warning
  * P2: Immediate navigation instruction
@@ -30,6 +30,7 @@ enum class VoiceIntentType {
     START_WALKING_ASSISTANCE,
     STOP_WALKING_ASSISTANCE,
     START_NAVIGATION,
+    OPEN_GOOGLE_MAPS,
     WHERE_AM_I,
     REPEAT_INSTRUCTION,
     HOW_FAR_DESTINATION,
@@ -41,13 +42,19 @@ enum class VoiceIntentType {
     CONNECT_GLASSES,
     CHECK_DEVICE_STATUS,
     CHECK_BATTERY,
+    SET_PROFILE,
+    READ_PERFORMANCE,
+    HELP,
     UNKNOWN
 }
 
 data class VoiceIntent(
     val intent: VoiceIntentType,
     val destination: String? = null,
-    val rawTranscript: String = ""
+    val rawTranscript: String = "",
+    val slots: Map<String, String> = emptyMap(),
+    val confidence: Float = 1.0f,
+    val parserSource: String = "rule"
 )
 
 data class AudioDeviceStatus(

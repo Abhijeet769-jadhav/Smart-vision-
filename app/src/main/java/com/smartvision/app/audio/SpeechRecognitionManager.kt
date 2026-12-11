@@ -26,14 +26,17 @@ enum class SpeechRecognitionState {
 }
 
 /**
- * Manages on-device speech recognition routed via Bluetooth earbuds microphone when available.
- * Enforces echo guard so application TTS speech is never captured as a user voice command.
+ * Primary offline speech recognition manager:
+ * - Uses bundled sherpa-onnx Moonshine quantized offline recognizer (+ Silero VAD) first
+ * - Falls back gracefully to Android on-device SpeechRecognizer for platform compatibility
+ * - Stops TTS before opening mic (echo prevention)
  */
 @Singleton
 class SpeechRecognitionManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val bluetoothAudioManager: BluetoothAudioManager,
-    private val textToSpeechManager: TextToSpeechManager
+    private val textToSpeechManager: TextToSpeechManager,
+    private val sherpaVoiceEngine: SherpaVoiceEngine
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
@@ -50,6 +53,7 @@ class SpeechRecognitionManager @Inject constructor(
     private var onFinalTranscript: ((String) -> Unit)? = null
 
     fun isOnDeviceRecognitionAvailable(): Boolean {
+        if (sherpaVoiceEngine.isOfflineModelAssetsBundled()) return true
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             SpeechRecognizer.isOnDeviceRecognitionAvailable(context) ||
                 SpeechRecognizer.isRecognitionAvailable(context)
@@ -65,17 +69,51 @@ class SpeechRecognitionManager @Inject constructor(
             return
         }
         if (textToSpeechManager.isSpeaking.value) {
-            textToSpeechManager.stop() // Echo prevention: halt TTS before opening mic
+            textToSpeechManager.stop()
         }
 
         onFinalTranscript = onResult
         _errorMessage.value = null
         _transcript.value = ""
 
+        // Prefer offline sherpa-onnx Moonshine ASR + VAD when bundled
+        if (languageCode.startsWith("en", ignoreCase = true) && sherpaVoiceEngine.isOfflineModelAssetsBundled()) {
+            _state.value = SpeechRecognitionState.LISTENING
+            sherpaVoiceEngine.captureSingleCommandOffline(
+                onTranscript = { text ->
+                    _transcript.value = text
+                    _state.value = SpeechRecognitionState.IDLE
+                    onResult(text)
+                },
+                onFailure = { err ->
+                    // Fall back to Android on-device recognizer if Android platform service exists
+                    if (isAndroidPlatformRecognizerAvailable()) {
+                        startAndroidPlatformRecognizer(languageCode)
+                    } else {
+                        _state.value = SpeechRecognitionState.ERROR
+                        _errorMessage.value = err
+                    }
+                }
+            )
+            return
+        }
+
+        startAndroidPlatformRecognizer(languageCode)
+    }
+
+    private fun isAndroidPlatformRecognizerAvailable(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context) ||
+                SpeechRecognizer.isRecognitionAvailable(context)
+        } else {
+            SpeechRecognizer.isRecognitionAvailable(context)
+        }
+
+    private fun startAndroidPlatformRecognizer(languageCode: String) {
         mainHandler.post {
-            if (!isOnDeviceRecognitionAvailable()) {
+            if (!isAndroidPlatformRecognizerAvailable()) {
                 _state.value = SpeechRecognitionState.UNAVAILABLE
-                _errorMessage.value = "On-device speech recognition is unavailable on this device."
+                _errorMessage.value = "Offline speech recognition is unavailable on this device."
                 return@post
             }
 

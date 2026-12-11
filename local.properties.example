@@ -3,11 +3,3 @@
 
 # Path to your Android SDK
 sdk.dir=C:\\Users\\chava\\AppData\\Local\\Android\\Sdk
-
-# Optional: OpenRouteService API key for live pedestrian routing and geocoding
-# Register free tier at https://openrouteservice.org/dev/
-# Leave empty to use the explicitly labeled Demonstration Navigation Provider
-ORS_API_KEY=
-
-# Optional: Custom MapLibre style URL (defaults to built-in OSM vector/raster demo or offline fallback style)
-MAPLIBRE_STYLE_URL=

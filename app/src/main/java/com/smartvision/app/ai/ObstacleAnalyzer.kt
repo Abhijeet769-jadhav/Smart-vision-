@@ -1,6 +1,7 @@
 package com.smartvision.app.ai
 
 import android.os.SystemClock
+import com.smartvision.app.core.config.CameraToTofCalibration
 import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.core.config.WarningVerbosity
 import com.smartvision.app.domain.models.AudioPriority
@@ -17,15 +18,10 @@ import javax.inject.Singleton
 import kotlin.math.abs
 
 /**
- * Combines YOLO detections, VL53L5CX region distances, and LSM6DS0 motion state
- * into conservative obstacle risk evaluations.
- *
- * Safety invariants:
- * 1. Never assign the nearest ToF reading to every detected object.
- * 2. If camera-ToF association is uncertain (stale ToF, rapid head rotation, multi-object ambiguity),
- *    fall back to generic proximity or direction-only announcements without specific metres.
- * 3. Independent ToF proximity alerts trigger even when AI model is missing or detects nothing.
- * 4. Never emit "path is safe" or "clear ahead".
+ * Calibrated spatial-temporal sensor fusion and dynamic risk assessment engine:
+ * - Aligns ByteTrack detections, VL53L5CX directional distances + closing speeds, and Madgwick IMU motion.
+ * - Dynamically escalates obstacle risk when relative closing speed yields low Time-To-Collision (TTC).
+ * - Never assigns nearest ToF distances blindly to all objects and never claims a walking path is safe.
  */
 @Singleton
 class ObstacleAnalyzer @Inject constructor() {
@@ -45,52 +41,88 @@ class ObstacleAnalyzer @Inject constructor() {
         thresholdsCm: DistanceThresholdsCm,
         cameraProvenance: DataProvenance,
         verbosity: WarningVerbosity = WarningVerbosity.DETAILED,
+        calibration: CameraToTofCalibration = CameraToTofCalibration(),
+        frameTimestampElapsedMs: Long = 0L,
         nowElapsedMs: Long = SystemClock.elapsedRealtime()
     ): Pair<List<DetectionResult>, ObstacleHazard?> {
         val rapidHeadTurn = imuSample != null && abs(imuSample.gyroZ) > MAX_STABLE_HEAD_YAW_RATE_DPS
         val tofFresh = tofSummary != null && tofSummary.isFresh && tofSummary.validZoneCount > 0
+        val temporalSyncOk = tofFresh && (
+            frameTimestampElapsedMs <= 0L ||
+                tofSummary!!.timestampElapsedMs <= 0L ||
+                abs(frameTimestampElapsedMs - tofSummary.timestampElapsedMs) <= calibration.timeSyncToleranceMs
+            )
 
-        // 1. Associate detections with directional ToF zones conservatively
+        // Spatial FOV ratio guard: VL53L5CX covers ~45 deg within camera's ~62 deg horizontal FOV
+        val fovCoverageHalfWidth = ((calibration.tofHorizontalFovDeg / calibration.cameraHorizontalFovDeg) * 0.5f)
+            .coerceIn(0.25f, 0.5f)
+        val tofFovMinX = (0.5f - fovCoverageHalfWidth + calibration.horizontalOffsetFraction).coerceIn(0f, 0.35f)
+        val tofFovMaxX = (0.5f + fovCoverageHalfWidth + calibration.horizontalOffsetFraction).coerceIn(0.65f, 1.0f)
+
         val associatedDetections = detections.map { det ->
-            val regionDistMm = if (tofFresh) regionDistanceFor(tofSummary!!, det.direction) else null
+            val regionDistMm = if (temporalSyncOk) regionDistanceFor(tofSummary!!, det.direction) else null
+            val closingMps = if (temporalSyncOk) regionClosingSpeedFor(tofSummary!!, det.direction) else 0f
             val sameDirCount = detections.count { it.direction == det.direction }
             val boxLargeEnough = (det.boundingBoxNormalized.width() * det.boundingBoxNormalized.height()) >= 0.025f
-            val reliable = tofFresh &&
+            val insideCalibratedTofFov = det.boundingBoxNormalized.centerX() in tofFovMinX..tofFovMaxX ||
+                det.direction == RelativeDirection.CENTRE
+
+            val reliable = temporalSyncOk &&
                 !rapidHeadTurn &&
+                insideCalibratedTofFov &&
                 regionDistMm != null &&
                 regionDistMm <= thresholdsCm.awarenessCm * 10 + 500 &&
                 sameDirCount == 1 &&
                 boxLargeEnough
 
+            val ttc = if (reliable && regionDistMm != null && closingMps >= 0.25f) {
+                ((regionDistMm / 1000f) / closingMps).coerceIn(0.1f, 20f)
+            } else null
+
             det.copy(
                 associatedDistanceMm = if (reliable) regionDistMm else null,
-                distanceCertain = reliable
+                distanceCertain = reliable,
+                closingSpeedMps = if (reliable && closingMps > 0.1f) closingMps else null,
+                timeToCollisionSec = ttc
             )
         }
 
-        // 2. Find closest independent ToF hazard across Left / Centre / Right
-        val closestToF: Pair<RelativeDirection, Int>? = if (tofFresh) {
+        // Dynamic Risk Assessment across Left / Centre / Right independent ToF zones
+        val closestToF: Triple<RelativeDirection, Int, Float>? = if (tofFresh) {
             listOfNotNull(
-                tofSummary!!.centreMinMm?.let { RelativeDirection.CENTRE to it },
-                tofSummary.leftMinMm?.let { RelativeDirection.LEFT to it },
-                tofSummary.rightMinMm?.let { RelativeDirection.RIGHT to it }
-            ).minByOrNull { it.second }
+                tofSummary!!.centreMinMm?.let { Triple(RelativeDirection.CENTRE, it, tofSummary.centreClosingSpeedMps) },
+                tofSummary.leftMinMm?.let { Triple(RelativeDirection.LEFT, it, tofSummary.leftClosingSpeedMps) },
+                tofSummary.rightMinMm?.let { Triple(RelativeDirection.RIGHT, it, tofSummary.rightClosingSpeedMps) }
+            ).minByOrNull { (_, distMm, speedMps) ->
+                // Prioritize closer distance, shifted earlier when closing rapidly
+                val effectiveDist = distMm - (speedMps.coerceAtLeast(0f) * 350f).toInt()
+                effectiveDist
+            }
         } else null
 
         val critMm = thresholdsCm.criticalCm * 10
         val warnMm = thresholdsCm.warningCm * 10
         val awareMm = thresholdsCm.awarenessCm * 10
-
-        // Apply hysteresis on exit from WARNING/CRITICAL
         val warnExitMm = warnMm + HYSTERESIS_MM
         val critExitMm = critMm + HYSTERESIS_MM
 
         val hazard = if (closestToF != null) {
-            val (dir, distMm) = closestToF
+            val (dir, distMm, closingMps) = closestToF
+            val ttcSec = if (closingMps >= 0.25f) ((distMm / 1000f) / closingMps).coerceIn(0.1f, 20f) else null
+
+            // Dynamic escalation when closing speed creates low Time-To-Collision
+            val dynamicCritical = (ttcSec != null && ttcSec <= 1.2f && distMm <= warnMm + 300) ||
+                (closingMps >= 1.6f && distMm <= warnMm)
+            val dynamicWarning = (ttcSec != null && ttcSec <= 2.2f && distMm <= awareMm)
+
             val risk = when {
-                distMm < critMm || (previousRiskLevel == ObstacleRiskLevel.CRITICAL && previousDirection == dir && distMm < critExitMm) ->
+                distMm < critMm ||
+                    dynamicCritical ||
+                    (previousRiskLevel == ObstacleRiskLevel.CRITICAL && previousDirection == dir && distMm < critExitMm) ->
                     ObstacleRiskLevel.CRITICAL
-                distMm < warnMm || (previousRiskLevel == ObstacleRiskLevel.WARNING && previousDirection == dir && distMm < warnExitMm) ->
+                distMm < warnMm ||
+                    dynamicWarning ||
+                    (previousRiskLevel == ObstacleRiskLevel.WARNING && previousDirection == dir && distMm < warnExitMm) ->
                     ObstacleRiskLevel.WARNING
                 distMm < awareMm ->
                     ObstacleRiskLevel.AWARENESS
@@ -100,7 +132,7 @@ class ObstacleAnalyzer @Inject constructor() {
             if (risk == ObstacleRiskLevel.NONE) {
                 previousRiskLevel = ObstacleRiskLevel.NONE
                 previousDirection = null
-                buildCameraOnlyAwareness(associatedDetections, cameraProvenance, nowElapsedMs)
+                buildCameraOnlyHazard(associatedDetections, cameraProvenance, nowElapsedMs)
             } else {
                 previousRiskLevel = risk
                 previousDirection = dir
@@ -108,18 +140,14 @@ class ObstacleAnalyzer @Inject constructor() {
                     .filter { it.direction == dir && it.distanceCertain }
                     .maxByOrNull { it.confidence }
 
-                val provenance = if (tofSummary!!.provenance == DataProvenance.REAL_HARDWARE) {
-                    DataProvenance.REAL_HARDWARE
-                } else {
-                    tofSummary.provenance
-                }
-
                 val message = formatHazardMessage(
                     risk = risk,
                     direction = dir,
                     matchedObject = matchingDet?.label,
                     distanceMm = distMm,
                     distanceReliable = matchingDet != null && !rapidHeadTurn,
+                    closingSpeedMps = closingMps,
+                    ttcSec = ttcSec,
                     verbosity = verbosity
                 )
 
@@ -136,44 +164,53 @@ class ObstacleAnalyzer @Inject constructor() {
                     objectLabel = matchingDet?.label,
                     distanceMm = distMm,
                     distanceReliable = matchingDet != null && !rapidHeadTurn,
+                    closingSpeedMps = closingMps.takeIf { it >= 0.25f },
+                    timeToCollisionSec = ttcSec,
                     spokenMessage = message,
                     priority = priority,
-                    sourceProvenance = provenance,
+                    sourceProvenance = tofSummary!!.provenance,
                     timestampElapsedMs = nowElapsedMs
                 )
             }
         } else {
             previousRiskLevel = ObstacleRiskLevel.NONE
             previousDirection = null
-            buildCameraOnlyAwareness(associatedDetections, cameraProvenance, nowElapsedMs)
+            buildCameraOnlyHazard(associatedDetections, cameraProvenance, nowElapsedMs)
         }
 
         return associatedDetections to hazard
     }
 
-    private fun buildCameraOnlyAwareness(
+    private fun buildCameraOnlyHazard(
         detections: List<DetectionResult>,
         cameraProvenance: DataProvenance,
         nowElapsedMs: Long
     ): ObstacleHazard? {
         val prioritized = detections
             .sortedWith(
-                compareByDescending<DetectionResult> { it.label in PRIORITY_CLASSES }
+                compareByDescending<DetectionResult> { it.boxExpansionRatePerSec >= 0.35f }
+                    .thenByDescending { it.label in PRIORITY_CLASSES }
                     .thenByDescending { it.direction == RelativeDirection.CENTRE }
                     .thenByDescending { it.confidence }
             )
             .firstOrNull() ?: return null
 
         val prettyLabel = prioritized.label.replaceFirstChar { it.uppercase() }
-        val msg = "$prettyLabel ${prioritized.direction.spokenLabel}."
+        val fastApproach = prioritized.boxExpansionRatePerSec >= 0.40f &&
+            (prioritized.boundingBoxNormalized.width() * prioritized.boundingBoxNormalized.height()) >= 0.08f
+        val msg = if (fastApproach) {
+            "Caution. $prettyLabel approaching ${prioritized.direction.spokenLabel}."
+        } else {
+            "$prettyLabel ${prioritized.direction.spokenLabel}."
+        }
         return ObstacleHazard(
-            riskLevel = ObstacleRiskLevel.AWARENESS,
+            riskLevel = if (fastApproach) ObstacleRiskLevel.WARNING else ObstacleRiskLevel.AWARENESS,
             direction = prioritized.direction,
             objectLabel = prioritized.label,
             distanceMm = null,
             distanceReliable = false,
             spokenMessage = msg,
-            priority = AudioPriority.P3_OBJECT_AWARENESS,
+            priority = if (fastApproach) AudioPriority.P1_OBSTACLE_WARNING else AudioPriority.P3_OBJECT_AWARENESS,
             sourceProvenance = cameraProvenance,
             timestampElapsedMs = nowElapsedMs
         )
@@ -185,11 +222,14 @@ class ObstacleAnalyzer @Inject constructor() {
         matchedObject: String?,
         distanceMm: Int,
         distanceReliable: Boolean,
+        closingSpeedMps: Float,
+        ttcSec: Float?,
         verbosity: WarningVerbosity
     ): String {
         val metres = distanceMm / 1000.0
         val distText = String.format(Locale.US, "%.1f metres", metres)
         val objPretty = matchedObject?.replaceFirstChar { it.uppercase() }
+        val fastApproach = closingSpeedMps >= 0.85f || (ttcSec != null && ttcSec <= 1.5f)
 
         if (verbosity == WarningVerbosity.CONCISE) {
             return when (risk) {
@@ -200,17 +240,20 @@ class ObstacleAnalyzer @Inject constructor() {
             }
         }
 
+        val approachSuffix = if (fastApproach && objPretty != null) " Approaching." else ""
         return when (risk) {
             ObstacleRiskLevel.CRITICAL -> {
                 if (objPretty != null && distanceReliable) {
-                    "Stop. $objPretty very close ${direction.spokenLabel}."
+                    "Stop. $objPretty very close ${direction.spokenLabel}.$approachSuffix"
                 } else {
                     "Stop. Obstacle very close ${direction.spokenLabel}."
                 }
             }
             ObstacleRiskLevel.WARNING -> {
                 if (objPretty != null && distanceReliable) {
-                    "Caution. $objPretty approximately $distText ${direction.spokenLabel}."
+                    "Caution. $objPretty approximately $distText ${direction.spokenLabel}.$approachSuffix"
+                } else if (fastApproach) {
+                    "Caution. Approaching obstacle ${direction.spokenLabel}."
                 } else {
                     "Caution. Obstacle ${direction.spokenLabel}."
                 }
@@ -231,6 +274,13 @@ class ObstacleAnalyzer @Inject constructor() {
             RelativeDirection.LEFT -> summary.leftMinMm
             RelativeDirection.CENTRE -> summary.centreMinMm
             RelativeDirection.RIGHT -> summary.rightMinMm
+        }
+
+    private fun regionClosingSpeedFor(summary: TofRegionSummary, direction: RelativeDirection): Float =
+        when (direction) {
+            RelativeDirection.LEFT -> summary.leftClosingSpeedMps
+            RelativeDirection.CENTRE -> summary.centreClosingSpeedMps
+            RelativeDirection.RIGHT -> summary.rightClosingSpeedMps
         }
 
     companion object {

@@ -1,22 +1,32 @@
-# Local AI Integration & YOLOv8n LiteRT Setup
+# Local AI Integration & YOLO26n INT8 LiteRT Setup
 
 ## Overview
-All object detection runs **100% locally on the Android smartphone** via Google LiteRT (`com.google.ai.edge.litert:litert`). Cloud AI APIs (Gemini, OpenAI, Cloud Vision) are strictly prohibited.
+All object detection, multi-object tracking, and sensor fusion execute **100% locally on the Android smartphone** via **Google LiteRT** (`com.google.ai.edge.litert:litert:1.4.2`) and `litert-gpu:1.4.2`. External AI inference APIs are strictly prohibited.
 
-## Target Model Specification
-- **Baseline Model**: Pretrained YOLOv8n (COCO 80 classes)
-- **Expected Asset Location**: `app/src/main/assets/models/yolov8n.tflite`
-- **Class Labels**: `app/src/main/assets/labels/coco_labels.txt`
-- **Input Tensor**: `[1, 640, 640, 3]` (or `[1, 320, 320, 3]` if exported at `imgsz=320`), `FLOAT32` normalized to `[0.0, 1.0]` RGB with aspect-preserving letterboxing.
-- **Output Tensor (Ultralytics raw export)**: `[1, 84, 8400]` (4 box coords `cx, cy, w, h` + 80 class scores) — `ObjectDetector` inspects actual input/output tensor shapes dynamically at load time and applies confidence thresholding + IoU Non-Maximum Suppression (NMS). Also supports `[1, N, 6]` post-NMS exports if present.
+## Adaptive YOLO26n INT8 Model Suite
+Pretrained Ultralytics **YOLO26n** (COCO 80 classes) exported as **end-to-end NMS-free INT8 quantized `.tflite`** models at three adaptive resolutions matching SmartVision's `Lite`, `Balanced`, and `Performance` runtime profiles:
+- `app/src/main/assets/models/yolo26n_320_int8.tflite` (**3,100,689 bytes**) — `LITE` profile / thermal fallback (`[1, 320, 320, 3]` FLOAT32 -> `[1, 300, 6]` FLOAT32)
+- `app/src/main/assets/models/yolo26n_416_int8.tflite` (**3,135,889 bytes**) — `BALANCED` profile (`[1, 416, 416, 3]` FLOAT32 -> `[1, 300, 6]` FLOAT32)
+- `app/src/main/assets/models/yolo26n_640_int8.tflite` (**3,252,330 bytes**) — `PERFORMANCE` profile (`[1, 640, 640, 3]` FLOAT32 -> `[1, 300, 6]` FLOAT32)
+- Class Labels: `app/src/main/assets/labels/coco_labels.txt` (80 COCO classes)
 
-## Exporting the Model
-Run the provided utility on a machine with Python & `ultralytics`:
+## Runtime Acceleration & Fallback
+1. `ObjectDetector` attempts to attach `GpuDelegate` (`com.google.ai.edge.litert:litert-gpu`) first when enabled.
+2. If GPU initialization throws or is unsupported (such as software emulators or unsupported GPUs), `ObjectDetector` automatically falls back to **4-thread CPU XNNPACK**.
+3. `ModelManager` + `PerformanceProfileManager` switch input resolution automatically across `320` / `416` / `640` based on `PowerManager.ThermalStatus`, battery state, and RAM headroom.
+
+## Exporting / Re-Exporting Models
+Run in a Python virtual environment with `ultralytics>=8.4.0`, `tensorflow`, `onnx`, and `onnx2tf`:
 ```bash
-python scripts/export_yolo_model.py --weights yolov8n.pt --imgsz 640 --out app/src/main/assets/models/yolov8n.tflite
+python scripts/export_yolo_model.py --weights yolo26n.pt --sizes 320 416 640 --int8 --data coco128.yaml --out-dir app/src/main/assets/models
 ```
-> **Note**: Do NOT commit fake/placeholder `.tflite` binaries. If `yolov8n.tflite` is absent from `assets/models/`, SmartVision enters an explicit `MODEL_MISSING` state, announces that local object detection is unavailable, and continues independent ToF proximity warnings without fabricating detections.
+If the active `.tflite` asset is absent or invalid, SmartVision enters an explicit `MODEL_MISSING` / `ERROR` state, alerts the user, and maintains independent VL53L5CX proximity warnings without fabricating detections.
+
+## Offline Voice Models (`sherpa-onnx 2.0.4`)
+- **Silero VAD**: `app/src/main/assets/sherpa-vad/silero_vad.int8.onnx` (`212,860 bytes`)
+- **Keyword Spotting (`"Hey Smart Glasses"`)**: `app/src/main/assets/sherpa-kws/` (`encoder.int8.onnx`, `decoder.onnx`, `joiner.int8.onnx`, `tokens.txt`, `keywords.txt`)
+- **Offline ASR (Moonshine Tiny Quantized)**: `app/src/main/assets/sherpa-asr/` (`encoder_model.ort`, `decoder_model_merged.ort`, `tokens.txt`)
 
 ## Licensing & Safety
-- Ultralytics YOLOv8n weights/export tooling are subject to **AGPL-3.0** or Ultralytics Enterprise license terms. Review distribution terms before shipping externally. Alternative Apache-2.0 detector option: YOLOX-Nano.
-- Standard COCO pretrained YOLOv8n does **not** reliably detect staircases, potholes, curbs, glass doors, or drop-offs. SmartVision never claims such hazards are detected or that any path is "safe".
+- Ultralytics YOLO26n weights and export tooling are licensed under **AGPL-3.0** (or commercial enterprise license); verify licensing terms prior to commercial release.
+- Standard COCO pretrained weights do **not** reliably detect staircases, potholes, curbs, drop-offs, or transparent glass barriers. SmartVision never claims a path is clear or safe.

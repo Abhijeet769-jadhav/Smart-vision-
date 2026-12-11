@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.config.PerformanceProfileMode
 import com.smartvision.app.hardwarelab.ReportExportFormat
 import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.SectionHeading
@@ -36,6 +37,8 @@ fun DiagnosticsScreen(viewModel: SmartVisionViewModel) {
     val audioStatus by viewModel.audioStatus.collectAsStateWithLifecycle()
     val serialLogs by viewModel.serialLogs.collectAsStateWithLifecycle()
     val lastExportPath by viewModel.lastExportPath.collectAsStateWithLifecycle()
+    val perf by viewModel.performanceSnapshot.collectAsStateWithLifecycle()
+    val wakeState by viewModel.wakeWordState.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -65,11 +68,24 @@ fun DiagnosticsScreen(viewModel: SmartVisionViewModel) {
             }
         }
 
+        // Performance Profile & Android Thermal API Monitor
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Adaptive Performance & Thermal API", fontWeight = FontWeight.Bold)
+                Text("Requested: ${perf.requestedProfile.label} | Active Tier: ${perf.effectiveTier.name} (${perf.targetInputSize}p)")
+                Text("Adaptive Cadence: ${perf.targetInferenceIntervalMs} ms | GPU Allowed: ${perf.allowGpuDelegate}")
+                Text("Thermal Status: ${perf.thermalStatusLabel} (code=${perf.thermalStatusCode})")
+                Text("RAM: ${perf.availableRamMb} / ${perf.totalRamMb} MB free | CPU Cores: ${perf.cpuCores}")
+                Text("Phone Battery: ${perf.batteryPercent?.let { "$it%" } ?: "--"} (Charging=${perf.isCharging}) | 4GB+/API29+: ${perf.isCompatibleBaselineDevice}")
+                Text("Offline Voice Engine: ${wakeState.label}")
+            }
+        }
+
         // AI Model Diagnostics
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Local AI Model Status (Google LiteRT)", fontWeight = FontWeight.Bold)
-                Text("Status: ${detectorDiag.status.label}")
+                Text("Local AI Model Status (YOLO26n LiteRT)", fontWeight = FontWeight.Bold)
+                Text("Status: ${detectorDiag.status.label} (${detectorDiag.quantization}, ${detectorDiag.activeInputSize}x${detectorDiag.activeInputSize})")
                 Text("Asset Path: ${detectorDiag.modelPath}")
                 Text("Input Shape: ${detectorDiag.inputShape} | Output Shape: ${detectorDiag.outputShape}")
                 Text("Acceleration: ${detectorDiag.accelerationMode}")
@@ -84,8 +100,7 @@ fun DiagnosticsScreen(viewModel: SmartVisionViewModel) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Telemetry & Pipeline Metrics", fontWeight = FontWeight.Bold)
-                Text("BLE State: ${sensorData.connectionState.displayName} | Rate: ${"%.1f".format(sensorData.packetRateHz)} Hz | Loss: ${"%.1f".format(sensorData.estimatedPacketLossPercent)}%")
-                Text("RSSI: ${sensorData.rssiDbm ?: "--"} dBm | MTU: ${sensorData.negotiatedMtu ?: "--"}")
+                Text("Sensors State: ${sensorData.connectionState.displayName} | Rate: ${"%.1f".format(sensorData.packetRateHz)} Hz | Loss: ${"%.1f".format(sensorData.estimatedPacketLossPercent)}%")
                 Text("Camera: ${cameraMetrics.connectionState.displayName} | ${cameraMetrics.width}x${cameraMetrics.height} @ ${"%.1f".format(cameraMetrics.fps)} FPS | Dropped: ${cameraMetrics.droppedFrames}")
                 Text("Audio Route: ${audioStatus.activeRouteLabel} | TTS Ready: ${audioStatus.ttsReady}")
                 Text("Buffered Logs: ${serialLogs.size}")

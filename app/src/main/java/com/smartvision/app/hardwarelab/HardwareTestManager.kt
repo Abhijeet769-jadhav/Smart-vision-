@@ -25,7 +25,6 @@ class HardwareTestManager @Inject constructor(
     val cameraTester: CameraTester,
     val tofSensorTester: TofSensorTester,
     val imuTester: ImuTester,
-    val bluetoothTester: BluetoothTester,
     val wifiTester: WifiTester,
     val audioTester: AudioTester,
     val powerMonitor: PowerMonitor
@@ -44,7 +43,6 @@ class HardwareTestManager @Inject constructor(
             "camera" -> cameraTester.runCameraTest()
             "tof" -> tofSensorTester.runTofCheck(knownDistanceCm)
             "imu" -> imuTester.runStationaryCheck()
-            "ble" -> bluetoothTester.runBleTest()
             "wifi" -> wifiTester.runWifiTest(streamUrl)
             "audio" -> {
                 audioTester.speakTestTone()

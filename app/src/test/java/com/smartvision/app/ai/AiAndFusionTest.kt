@@ -1,6 +1,7 @@
 package com.smartvision.app.ai
 
 import android.graphics.RectF
+import com.smartvision.app.ai.tracking.ByteTracker
 import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.domain.models.AudioPriority
 import com.smartvision.app.domain.models.DataProvenance
@@ -135,5 +136,70 @@ class AiAndFusionTest {
         assertNotNull(hazard)
         assertFalse(hazard!!.distanceReliable)
         assertTrue(hazard.spokenMessage.startsWith("Caution. Obstacle"))
+    }
+
+    @Test
+    fun byteTrackerMaintainsIdsRecoversLowScoreDetectionsAndComputesExpansion() {
+        val tracker = ByteTracker(highScoreThreshold = 0.45f, lowScoreThreshold = 0.20f)
+        val frame1 = listOf(
+            DetectionResult(
+                id = 1,
+                label = "person",
+                confidence = 0.85f,
+                boundingBoxNormalized = RectF(0.40f, 0.25f, 0.55f, 0.70f),
+                direction = RelativeDirection.CENTRE
+            )
+        )
+        val out1 = tracker.update(frame1, timestampMs = 1_000L)
+        assertEquals(1, out1.size)
+        val firstTrackId = out1.first().trackId
+        assertNotNull(firstTrackId)
+
+        // Frame 2: confidence dips to 0.30 (low stage 2 recovery) & box expands
+        val frame2 = listOf(
+            DetectionResult(
+                id = 1,
+                label = "person",
+                confidence = 0.30f,
+                boundingBoxNormalized = RectF(0.36f, 0.20f, 0.60f, 0.80f),
+                direction = RelativeDirection.CENTRE
+            )
+        )
+        val out2 = tracker.update(frame2, timestampMs = 1_500L)
+        assertEquals(1, out2.size)
+        assertEquals(firstTrackId, out2.first().trackId)
+        assertTrue(out2.first().boxExpansionRatePerSec > 0f)
+    }
+
+    @Test
+    fun dynamicRiskAssessmentEscalatesFastClosingObstacleBeforeStaticCriticalThreshold() {
+        val analyzer = ObstacleAnalyzer()
+        val tofFastApproach = TofRegionSummary(
+            minDistanceMm = 750,
+            maxDistanceMm = 2000,
+            averageDistanceMm = 1400,
+            leftMinMm = 2000,
+            centreMinMm = 750,
+            rightMinMm = 2000,
+            validZoneCount = 60,
+            isFresh = true,
+            provenance = DataProvenance.REAL_HARDWARE,
+            centreClosingSpeedMps = 1.8f,
+            maxClosingSpeedMps = 1.8f,
+            minTimeToCollisionSec = 0.42f,
+            timestampElapsedMs = 1_000L
+        )
+        val (_, hazard) = analyzer.associateAndAnalyze(
+            detections = emptyList(),
+            tofSummary = tofFastApproach,
+            imuSample = null,
+            thresholdsCm = DistanceThresholdsCm(criticalCm = 50, warningCm = 100, awarenessCm = 200),
+            cameraProvenance = DataProvenance.REAL_HARDWARE,
+            frameTimestampElapsedMs = 1_050L,
+            nowElapsedMs = 1_100L
+        )
+        assertNotNull(hazard)
+        assertEquals(ObstacleRiskLevel.CRITICAL, hazard!!.riskLevel)
+        assertEquals(AudioPriority.P0_CRITICAL, hazard.priority)
     }
 }
