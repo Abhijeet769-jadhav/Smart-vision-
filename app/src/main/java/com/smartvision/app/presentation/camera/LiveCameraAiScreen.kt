@@ -19,17 +19,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartvision.app.domain.models.AiModelStatus
-import com.smartvision.app.domain.models.DataProvenance
 import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.CameraDetectionOverlay
 import com.smartvision.app.presentation.components.ConnectionStatusBadge
 import com.smartvision.app.presentation.components.SectionHeading
-import com.smartvision.app.presentation.components.SimulationBanner
 import com.smartvision.app.presentation.theme.SmartVisionColors
 
 @Composable
@@ -57,10 +55,6 @@ fun LiveCameraAiScreen(viewModel: SmartVisionViewModel) {
             ConnectionStatusBadge(metrics.connectionState)
         }
 
-        if (frame?.provenance == DataProvenance.SIMULATED) {
-            SimulationBanner("Simulated 320x240 test camera stream active.")
-        }
-
         if (diag.status == AiModelStatus.MODEL_MISSING) {
             Card(colors = CardDefaults.cardColors(containerColor = SmartVisionColors.Warning.copy(alpha = 0.16f))) {
                 Text(
@@ -74,8 +68,7 @@ fun LiveCameraAiScreen(viewModel: SmartVisionViewModel) {
 
         CameraDetectionOverlay(
             bitmap = frame?.bitmap,
-            detections = snapshot.detections,
-            isSimulated = frame?.provenance == DataProvenance.SIMULATED
+            detections = if (metrics.connectionState.isOperational) snapshot.detections else emptyList()
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -98,14 +91,23 @@ fun LiveCameraAiScreen(viewModel: SmartVisionViewModel) {
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Source: ${frame?.sourceLabel ?: "None"}", fontWeight = FontWeight.Bold)
-                Text("Resolution: ${metrics.width}x${metrics.height} | Stream FPS: ${"%.1f".format(metrics.fps)} | Dropped: ${metrics.droppedFrames}")
-                Text("AI Status: ${diag.status.label} | Latency: ${diag.lastInferenceMs} ms | AI FPS: ${"%.1f".format(diag.aiFps)}")
+                Text("Source: ${frame?.sourceLabel ?: "Camera disconnected"}", fontWeight = FontWeight.Bold)
+                Text(
+                    if (metrics.width > 0) "Resolution: ${metrics.width}x${metrics.height} | FPS: ${"%.1f".format(metrics.fps)} | Dropped: ${metrics.droppedFrames}"
+                    else "Resolution: Unavailable | FPS: -- | Dropped: ${metrics.droppedFrames}"
+                )
+                Text("AI Status: ${diag.status.label} | Latency: ${if (diag.lastInferenceMs > 0) "${diag.lastInferenceMs} ms" else "N/A"} | AI FPS: ${"%.1f".format(diag.aiFps)}")
             }
         }
 
-        SectionHeading("Detected Objects (${snapshot.detections.size})")
-        if (snapshot.detections.isEmpty()) {
+        SectionHeading("Detected Objects (${if (metrics.connectionState.isOperational) snapshot.detections.size else 0})")
+        if (!metrics.connectionState.isOperational) {
+            Text(
+                text = "Camera disconnected. Connect ESP32 camera or switch to Phone CameraX in Settings.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (snapshot.detections.isEmpty()) {
             Text(
                 text = "No objects currently above confidence threshold.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -127,7 +129,7 @@ fun LiveCameraAiScreen(viewModel: SmartVisionViewModel) {
                         }
                         Text(
                             text = if (det.distanceCertain && det.associatedDistanceMm != null) {
-                                "${det.associatedDistanceMm / 10} cm"
+                                "${"%.2f".format(det.associatedDistanceMm / 1000f)} m (${det.associatedDistanceMm} mm)"
                             } else {
                                 "Dist uncertain"
                             },

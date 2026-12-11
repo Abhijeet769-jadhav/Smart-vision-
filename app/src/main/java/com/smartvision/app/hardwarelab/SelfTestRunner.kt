@@ -3,6 +3,7 @@ package com.smartvision.app.hardwarelab
 import com.smartvision.app.connectivity.HardwareConnectionManager
 import com.smartvision.app.core.utilities.TimeUtils
 import com.smartvision.app.domain.models.ComponentTestResult
+import com.smartvision.app.domain.models.ComponentTestStatus
 import com.smartvision.app.domain.models.HardwareSelfTestReport
 import com.smartvision.app.domain.models.LogSeverity
 import com.smartvision.app.domain.repositories.SettingsRepository
@@ -14,8 +15,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Executes the sequential Run All Tests pipeline across XIAO ESP32-S3 Sense, BLE, Wi-Fi,
- * Camera, VL53L5CX, LSM6DS0, Bluetooth Earbuds, and Battery Telemetry.
+ * Executes the sequential Run All Tests pipeline using real connected hardware only.
+ * Never marks disconnected or missing hardware as Passed.
  */
 @Singleton
 class SelfTestRunner @Inject constructor(
@@ -40,11 +41,9 @@ class SelfTestRunner @Inject constructor(
     suspend fun runAllTests(): HardwareSelfTestReport {
         _isRunning.value = true
         val settings = settingsRepository.settings.first()
-        val isSim = settings.hardwareMode.isSimulated
         serialMonitorManager.appendLocalLog(
             LogSeverity.INFO,
-            "Starting sequential Hardware Self-Test (${settings.hardwareMode.label})...",
-            isSimulated = isSim
+            "Starting sequential Hardware Self-Test (${settings.hardwareMode.label})..."
         )
 
         val results = mutableListOf<ComponentTestResult>()
@@ -60,15 +59,11 @@ class SelfTestRunner @Inject constructor(
         val sensorFrame = hardwareConnectionManager.sensorData.value
         val camMetrics = hardwareConnectionManager.cameraMetrics.value
 
-        val limitations = buildList {
-            if (isSim) {
-                add("Test executed under ${settings.hardwareMode.label}; readings are SIMULATED.")
-            } else {
-                add("Physical verification requires connected XIAO ESP32-S3 Sense firmware.")
-            }
-            add("LSM6DS0 lacks a magnetometer; yaw is relative only.")
-            add("Battery telemetry is omitted when not supported by circuit/firmware.")
-        }
+        val limitations = listOf(
+            "Physical verification requires connected XIAO ESP32-S3 Sense firmware.",
+            "LSM6DS0 lacks a magnetometer; yaw is relative only.",
+            "Battery telemetry is omitted unless supported by firmware."
+        )
 
         val report = HardwareSelfTestReport(
             generatedAtIso = TimeUtils.formatIso(),
@@ -78,7 +73,7 @@ class SelfTestRunner @Inject constructor(
             packetRateHz = sensorFrame.packetRateHz,
             packetLossPercent = sensorFrame.estimatedPacketLossPercent,
             cameraFps = camMetrics.fps,
-            cameraResolution = if (camMetrics.width > 0) "${camMetrics.width}x${camMetrics.height}" else "N/A",
+            cameraResolution = if (camMetrics.width > 0) "${camMetrics.width}x${camMetrics.height}" else "Unavailable",
             knownLimitations = limitations
         )
         _latestReport.value = report
@@ -86,8 +81,7 @@ class SelfTestRunner @Inject constructor(
 
         serialMonitorManager.appendLocalLog(
             LogSeverity.INFO,
-            "Hardware Self-Test complete: ${results.count { it.status.name == "PASS" }}/${results.size} PASS.",
-            isSimulated = isSim
+            "Hardware Self-Test complete: ${results.count { it.status == ComponentTestStatus.PASS }}/${results.size} Passed."
         )
         return report
     }

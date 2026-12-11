@@ -26,7 +26,6 @@ import com.smartvision.app.core.config.OperatingHardwareMode
 import com.smartvision.app.hardwarelab.ReportExportFormat
 import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.SectionHeading
-import com.smartvision.app.presentation.components.SimulationBanner
 
 @Composable
 fun DiagnosticsScreen(viewModel: SmartVisionViewModel) {
@@ -47,14 +46,10 @@ fun DiagnosticsScreen(viewModel: SmartVisionViewModel) {
     ) {
         SectionHeading("Developer Diagnostics")
 
-        if (settings.hardwareMode.isSimulated) {
-            SimulationBanner("Current Mode: ${settings.hardwareMode.label}. Simulated readings are explicitly tagged.")
-        }
-
         // Operating Mode Selector
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Hardware / Simulation Provider Mode", fontWeight = FontWeight.Bold)
+                Text("Hardware Provider Mode", fontWeight = FontWeight.Bold)
                 OperatingHardwareMode.entries.forEach { mode ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),

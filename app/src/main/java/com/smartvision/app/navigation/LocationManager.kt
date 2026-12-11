@@ -108,20 +108,6 @@ class LocationManager @Inject constructor(
         _isTracking.value = false
     }
 
-    /**
-     * Allows explicit demo/test origin injection ONLY in simulated/navigation-test workflows.
-     */
-    fun setSimulatedTestLocation(point: GeoPoint) {
-        _currentLocation.value = LocationSnapshot(
-            point = point,
-            accuracyMeters = 5.0f,
-            bearingDeg = 0f,
-            speedMps = 1.2f,
-            provider = "SIMULATED_TEST_GPS",
-            timestampMs = System.currentTimeMillis()
-        )
-    }
-
     private fun Location.toSnapshot(): LocationSnapshot = LocationSnapshot(
         point = GeoPoint(latitude, longitude),
         accuracyMeters = accuracy,

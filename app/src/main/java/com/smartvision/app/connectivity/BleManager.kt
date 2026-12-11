@@ -21,6 +21,7 @@ import com.smartvision.app.core.utilities.TimeUtils
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.DiagnosticCommand
 import com.smartvision.app.domain.models.DiagnosticCommandResponse
+import com.smartvision.app.domain.models.ImuSample
 import com.smartvision.app.domain.models.LogSeverity
 import com.smartvision.app.domain.models.SensorFrame
 import com.smartvision.app.domain.models.SerialLogEntry
@@ -86,9 +87,8 @@ class BleManager @Inject constructor(
     private var bluetoothGatt: BluetoothGatt? = null
     private var lastConnectedAddress: String? = null
     private var userInitiatedDisconnect = false
-    private var reconnectAttempt = 0
-    private var reconnectJob: Job? = null
     private var watchdogJob: Job? = null
+    private val recentImuSamples = ArrayDeque<ImuSample>()
 
     private val cccdQueue = ArrayDeque<BluetoothGattDescriptor>()
     private var writingDescriptor = false
@@ -155,19 +155,22 @@ class BleManager @Inject constructor(
             return
         }
         stopScan()
-        val adapter = bluetoothAdapter ?: return
-        val address = deviceAddress
-            ?: lastConnectedAddress
-            ?: _discoveredDevices.value.firstOrNull { it.isSmartVisionCandidate }?.address
+        val adapter = bluetoothAdapter ?: run {
+            emitLog(LogSeverity.ERROR, "Bluetooth adapter unavailable.")
+            _connectionState.value = ConnectionState.ERROR
+            return
+        }
+        // Strict manual connection only: require an explicitly selected device address
+        val address = deviceAddress?.trim()
         if (address.isNullOrBlank()) {
-            emitLog(LogSeverity.WARN, "No SmartVision BLE device selected or discovered.")
+            emitLog(LogSeverity.WARN, "Select a discovered BLE device before connecting.")
             return
         }
 
         userInitiatedDisconnect = false
         lastConnectedAddress = address
         updateConnectionState(ConnectionState.CONNECTING)
-        emitLog(LogSeverity.INFO, "Connecting to BLE GATT device $address...")
+        emitLog(LogSeverity.INFO, "Connecting manually to BLE GATT device $address...")
 
         val device: BluetoothDevice = try {
             adapter.getRemoteDevice(address)
@@ -182,6 +185,7 @@ class BleManager @Inject constructor(
         cccdQueue.clear()
         writingDescriptor = false
         imuFilter.reset()
+        recentImuSamples.clear()
 
         bluetoothGatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         startWatchdog()
@@ -190,7 +194,6 @@ class BleManager @Inject constructor(
     @SuppressLint("MissingPermission")
     override suspend fun disconnect() {
         userInitiatedDisconnect = true
-        reconnectJob?.cancel()
         watchdogJob?.cancel()
         if (hasBlePermissions()) {
             bluetoothGatt?.disconnect()
@@ -200,12 +203,32 @@ class BleManager @Inject constructor(
         cccdQueue.clear()
         writingDescriptor = false
         updateConnectionState(ConnectionState.DISCONNECTED)
-        emitLog(LogSeverity.INFO, "BLE disconnected.")
+        emitLog(LogSeverity.INFO, "BLE disconnected by user.")
     }
 
     override suspend fun reconnect() {
-        reconnectAttempt = 0
-        connect(lastConnectedAddress)
+        val addr = lastConnectedAddress
+        if (addr.isNullOrBlank()) {
+            emitLog(LogSeverity.WARN, "No previously selected device to reconnect manually.")
+            return
+        }
+        connect(addr)
+    }
+
+    fun zeroImuReference() {
+        imuFilter.zeroReference()
+        emitLog(LogSeverity.INFO, "BLE LSM6DS0 zero-reference applied.")
+    }
+
+    fun calibrateGyroBias(): Boolean {
+        val samples = synchronized(recentImuSamples) { recentImuSamples.toList() }
+        if (samples.isEmpty()) {
+            emitLog(LogSeverity.WARN, "Cannot calibrate IMU: no live LSM6DS0 samples received yet.")
+            return false
+        }
+        imuFilter.calibrateGyroBias(samples)
+        emitLog(LogSeverity.INFO, "BLE LSM6DS0 gyro bias calibrated from ${samples.size} samples.")
+        return true
     }
 
     @SuppressLint("MissingPermission")
@@ -259,12 +282,13 @@ class BleManager @Inject constructor(
 
         val response = withTimeoutOrNull(config.commandTimeoutMs) { deferred.await() }
         pendingCommands.remove(reqId)
-        return response ?: DiagnosticCommandResponse(
+        val measuredRtt = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
+        return response?.copy(latencyMs = measuredRtt) ?: DiagnosticCommandResponse(
             requestId = reqId,
             command = command.commandName,
             status = "TIMEOUT",
             code = 6,
-            latencyMs = SystemClock.elapsedRealtime() - startedAt,
+            latencyMs = measuredRtt,
             payloadJson = "{\"error\":\"Timed out after ${config.commandTimeoutMs} ms\"}"
         )
     }
@@ -314,46 +338,33 @@ class BleManager @Inject constructor(
         }
     }
 
-    private fun scheduleReconnect() {
-        if (userInitiatedDisconnect || lastConnectedAddress == null) return
-        if (reconnectAttempt >= config.maxReconnectAttempts) {
-            emitLog(LogSeverity.ERROR, "BLE max reconnect attempts reached.")
-            updateConnectionState(ConnectionState.ERROR)
-            return
-        }
-        reconnectAttempt++
-        val backoffMs = (1_000L * reconnectAttempt).coerceAtMost(8_000L)
-        reconnectJob?.cancel()
-        reconnectJob = scope.launch {
-            emitLog(LogSeverity.WARN, "BLE reconnecting in ${backoffMs}ms (attempt $reconnectAttempt)...")
-            delay(backoffMs)
-            connect(lastConnectedAddress)
-        }
-    }
-
     private val scanCallback = object : ScanCallback() {
         @SuppressLint("MissingPermission")
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val device = result.device ?: return
-            val name = result.scanRecord?.deviceName ?: device.name ?: "Unnamed BLE"
-            val isCandidate = name.contains(config.targetDeviceName, ignoreCase = true) ||
-                result.scanRecord?.serviceUuids?.any { it.uuid == config.serviceUuid } == true
-
-            val item = BleDiscoveredDevice(
+            val address = device.address ?: return
+            val name = result.scanRecord?.deviceName ?: device.name ?: "Unnamed BLE Device"
+            val hasServiceUuid = result.scanRecord?.serviceUuids?.any { it.uuid == config.serviceUuid } == true
+            val isCandidate = hasServiceUuid || name.contains(config.targetDeviceName, ignoreCase = true)
+            val discovered = BleDiscoveredDevice(
                 name = name,
-                address = device.address,
+                address = address,
                 rssi = result.rssi,
                 isSmartVisionCandidate = isCandidate
             )
-            _discoveredDevices.update { list ->
-                val filtered = list.filterNot { it.address == item.address }
-                (filtered + item).sortedByDescending { if (it.isSmartVisionCandidate) 1000 + it.rssi else it.rssi }
+            _discoveredDevices.update { current ->
+                val others = current.filterNot { it.address == address }
+                (listOf(discovered) + others).sortedWith(
+                    compareByDescending<BleDiscoveredDevice> { it.isSmartVisionCandidate }
+                        .thenByDescending { it.rssi }
+                )
             }
         }
 
         override fun onScanFailed(errorCode: Int) {
             _isScanning.value = false
-            emitLog(LogSeverity.ERROR, "BLE scan failed with error code $errorCode")
+            emitLog(LogSeverity.ERROR, "BLE scan failed (errorCode=$errorCode).")
+            updateConnectionState(ConnectionState.ERROR)
         }
     }
 
@@ -361,15 +372,17 @@ class BleManager @Inject constructor(
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                reconnectAttempt = 0
                 emitLog(LogSeverity.INFO, "BLE GATT connected. Requesting MTU ${config.requestedMtu}...")
                 gatt.requestMtu(config.requestedMtu)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                emitLog(LogSeverity.WARN, "BLE GATT disconnected (status=$status).")
-                updateConnectionState(ConnectionState.DISCONNECTED)
+                emitLog(
+                    if (userInitiatedDisconnect) LogSeverity.INFO else LogSeverity.WARN,
+                    if (userInitiatedDisconnect) "BLE GATT disconnected." else "BLE connection lost (status=$status). Use Reconnect Manually."
+                )
+                updateConnectionState(if (userInitiatedDisconnect) ConnectionState.DISCONNECTED else ConnectionState.ERROR)
                 gatt.close()
                 if (bluetoothGatt === gatt) bluetoothGatt = null
-                scheduleReconnect()
+                // No automatic reconnection per manual-connection policy
             }
         }
 
@@ -520,6 +533,10 @@ class BleManager @Inject constructor(
                     }
 
                     is DecodedBlePacket.Imu -> {
+                        synchronized(recentImuSamples) {
+                            if (recentImuSamples.size >= 25) recentImuSamples.pollFirst()
+                            recentImuSamples.addLast(decoded.sample)
+                        }
                         val filtered = imuFilter.update(decoded.sample)
                         _sensorData.update {
                             it.copy(
@@ -561,8 +578,7 @@ class BleManager @Inject constructor(
                     status = status,
                     code = code,
                     latencyMs = 0L,
-                    payloadJson = jsonText,
-                    isSimulated = false
+                    payloadJson = jsonText
                 )
             )
         }
@@ -580,8 +596,7 @@ class BleManager @Inject constructor(
                 timestampText = TimeUtils.formatHms(),
                 epochMs = System.currentTimeMillis(),
                 severity = severity,
-                message = message,
-                isSimulated = false
+                message = message
             )
         )
     }

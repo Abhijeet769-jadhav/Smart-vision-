@@ -212,7 +212,8 @@ class WifiCameraManager @Inject constructor(
     override suspend fun stopStream() {
         streamJob?.cancel()
         streamJob = null
-        _metrics.value = _metrics.value.copy(connectionState = ConnectionState.DISCONNECTED, fps = 0f)
+        _latestFrame.value = null
+        _metrics.value = CameraMetrics(connectionState = ConnectionState.DISCONNECTED)
     }
 
     override suspend fun captureSingleFrame(): CameraFrame? {

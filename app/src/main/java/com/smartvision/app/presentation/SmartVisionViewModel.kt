@@ -14,6 +14,7 @@ import com.smartvision.app.core.config.AppSettings
 import com.smartvision.app.core.config.AppThemeMode
 import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.config.WarningVerbosity
 import com.smartvision.app.core.config.WifiTopologyMode
 import com.smartvision.app.core.permissions.PermissionHelper
 import com.smartvision.app.core.permissions.PermissionStatus
@@ -128,6 +129,7 @@ class SmartVisionViewModel @Inject constructor(
     fun stopCameraStream() = viewModelScope.launch { hardwareConnectionManager.stopCameraStream() }
     fun captureTestFrame() = viewModelScope.launch { hardwareConnectionManager.captureTestFrame() }
     fun zeroImuReference() = hardwareConnectionManager.zeroImuReference()
+    fun calibrateImuStationary(): Boolean = hardwareConnectionManager.calibrateImuStationary()
 
     fun refreshAudioDevices() = bluetoothAudioManager.refreshAudioDevices()
     fun speakAudioTest() {
@@ -163,6 +165,9 @@ class SmartVisionViewModel @Inject constructor(
     fun setWifiTopology(topology: WifiTopologyMode) = viewModelScope.launch { settingsRepository.setWifiTopology(topology) }
     fun setLanguageCode(code: String) = viewModelScope.launch { settingsRepository.setLanguageCode(code) }
     fun setTtsRate(rate: Float) = viewModelScope.launch { settingsRepository.setTtsSpeechRate(rate) }
+    fun setTtsPitch(pitch: Float) = viewModelScope.launch { settingsRepository.setTtsSpeechPitch(pitch) }
+    fun setWarningVerbosity(verbosity: WarningVerbosity) = viewModelScope.launch { settingsRepository.setWarningVerbosity(verbosity) }
+    fun setHapticFeedback(enabled: Boolean) = viewModelScope.launch { settingsRepository.setHapticFeedback(enabled) }
     fun setDetectionConfidence(conf: Float) = viewModelScope.launch { settingsRepository.setDetectionConfidence(conf) }
     fun setDistanceThresholds(thresholds: DistanceThresholdsCm) = viewModelScope.launch { settingsRepository.setDistanceThresholds(thresholds) }
     fun setAlertCooldown(ms: Long) = viewModelScope.launch { settingsRepository.setAlertCooldownMs(ms) }
@@ -205,5 +210,13 @@ class SmartVisionViewModel @Inject constructor(
 
     fun exportDiagnosticReport(format: ReportExportFormat) {
         viewModelScope.launch { hardwareTestManager.exportReport(format) }
+    }
+
+    fun exportPlotCsv() {
+        viewModelScope.launch { hardwareTestManager.exportPlotCsv() }
+    }
+
+    fun exportSerialLogsTxt() {
+        viewModelScope.launch { hardwareTestManager.exportSerialLogsTxt() }
     }
 }

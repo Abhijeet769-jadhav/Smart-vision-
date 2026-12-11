@@ -7,10 +7,9 @@ import androidx.compose.ui.test.onNodeWithText
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.presentation.components.ConnectionStatusBadge
 import com.smartvision.app.presentation.components.LargeAccessibleActionCard
-import com.smartvision.app.presentation.components.SimulationBanner
 import com.smartvision.app.presentation.theme.SmartVisionTheme
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DirectionsWalk
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.foundation.layout.Column
 import org.junit.Rule
 import org.junit.Test
@@ -30,23 +29,25 @@ class UiAccessibilityTest {
         composeRule.setContent {
             SmartVisionTheme(highContrast = true, largeTypography = true) {
                 Column {
-                    SimulationBanner("Mode: Full Simulation — SIMULATED")
-                    ConnectionStatusBadge(ConnectionState.SIMULATED)
+                    ConnectionStatusBadge(ConnectionState.LIVE)
+                    ConnectionStatusBadge(ConnectionState.DISCONNECTED)
                     LargeAccessibleActionCard(
-                        title = "START WALKING ASSISTANCE",
-                        subtitle = "Object and obstacle monitoring",
-                        icon = Icons.Default.DirectionsWalk,
+                        title = "START ASSISTANCE",
+                        subtitle = "Object, distance, and motion awareness",
+                        icon = Icons.AutoMirrored.Filled.DirectionsWalk,
                         onClick = {}
                     )
                 }
             }
         }
 
-        composeRule.onNodeWithText("START WALKING ASSISTANCE").assertIsDisplayed()
-        composeRule.onNodeWithText("Simulated").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Status: Simulated").assertIsDisplayed()
+        composeRule.onNodeWithText("START ASSISTANCE").assertIsDisplayed()
+        composeRule.onNodeWithText("Connected").assertIsDisplayed()
+        composeRule.onNodeWithText("Not Connected").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Status: Connected").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Status: Not Connected").assertIsDisplayed()
         composeRule.onNodeWithContentDescription(
-            "START WALKING ASSISTANCE. Object and obstacle monitoring"
+            "START ASSISTANCE. Object, distance, and motion awareness"
         ).assertIsDisplayed()
     }
 }

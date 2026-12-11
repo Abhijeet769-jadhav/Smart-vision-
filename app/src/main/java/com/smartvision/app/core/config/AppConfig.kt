@@ -2,14 +2,12 @@ package com.smartvision.app.core.config
 
 /**
  * Runtime configuration and user preferences defaults for SmartVision V1.0.
- * Thresholds and timeouts are experimental prototype starting points.
+ * Production builds contain real hardware and smartphone-sensor modes only.
  */
-enum class OperatingHardwareMode(val label: String, val isSimulated: Boolean) {
-    FULL_SIMULATION("Full Simulation", true),
-    PHONE_CAMERA_TEST("Phone Camera + Simulated Sensors", true),
-    REAL_HARDWARE("Real Hardware (ESP32 BLE + Wi-Fi)", false),
-    REAL_HARDWARE_WIFI("Real Hardware (Wi-Fi All-in-One)", false),
-    NAVIGATION_TEST("GPS Navigation Test", false)
+enum class OperatingHardwareMode(val label: String) {
+    REAL_HARDWARE_WIFI("ESP32 Wi-Fi All-in-One (:81/:82)"),
+    REAL_HARDWARE("ESP32 BLE GATT + Wi-Fi"),
+    PHONE_CAMERA_ONLY("Phone CameraX (Local AI Only)")
 }
 
 enum class WifiTopologyMode(val label: String) {
@@ -22,6 +20,11 @@ enum class AppThemeMode {
     SYSTEM,
     LIGHT,
     DARK
+}
+
+enum class WarningVerbosity(val label: String) {
+    CONCISE("Concise"),
+    DETAILED("Detailed")
 }
 
 data class DistanceThresholdsCm(
@@ -39,12 +42,15 @@ data class TofZoneMappingConfig(
 )
 
 data class AppSettings(
-    val hardwareMode: OperatingHardwareMode = OperatingHardwareMode.FULL_SIMULATION,
+    val hardwareMode: OperatingHardwareMode = OperatingHardwareMode.REAL_HARDWARE_WIFI,
     val esp32CameraUrl: String = DEFAULT_ESP32_STREAM_URL,
     val esp32CaptureUrl: String = DEFAULT_ESP32_CAPTURE_URL,
-    val wifiTopology: WifiTopologyMode = WifiTopologyMode.ESP32_SOFT_AP,
+    val wifiTopology: WifiTopologyMode = WifiTopologyMode.SHARED_WIFI,
     val languageCode: String = "en",
     val ttsSpeechRate: Float = 1.0f,
+    val ttsSpeechPitch: Float = 1.0f,
+    val warningVerbosity: WarningVerbosity = WarningVerbosity.DETAILED,
+    val hapticFeedbackEnabled: Boolean = true,
     val detectionConfidenceThreshold: Float = 0.45f,
     val distanceThresholdsCm: DistanceThresholdsCm = DistanceThresholdsCm(),
     val alertCooldownMs: Long = 2_500L,
@@ -57,7 +63,7 @@ data class AppSettings(
     val onboardingCompleted: Boolean = false
 ) {
     companion object {
-        const val DEFAULT_ESP32_STREAM_URL = "http://192.168.4.1/stream"
+        const val DEFAULT_ESP32_STREAM_URL = "http://192.168.4.1:81/stream"
         const val DEFAULT_ESP32_CAPTURE_URL = "http://192.168.4.1/capture"
         const val DEFAULT_TARGET_WIDTH = 320
         const val DEFAULT_TARGET_HEIGHT = 240

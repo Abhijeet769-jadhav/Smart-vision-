@@ -1,7 +1,6 @@
 package com.smartvision.app.presentation.components
 
 import android.graphics.Bitmap
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,43 +72,9 @@ fun SectionHeading(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun SimulationBanner(label: String, modifier: Modifier = Modifier) {
-    Surface(
-        color = SmartVisionColors.Warning.copy(alpha = 0.16f),
-        border = BorderStroke(1.5.dp, SmartVisionColors.Warning),
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .semantics(mergeDescendants = true) {
-                contentDescription = "Simulation notice: $label"
-            }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Default.Science,
-                contentDescription = null,
-                tint = SmartVisionColors.Warning,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
 fun ConnectionStatusBadge(state: ConnectionState, modifier: Modifier = Modifier) {
     val (bg, fg, icon) = when (state) {
         ConnectionState.LIVE -> Triple(SmartVisionColors.Success.copy(alpha = 0.15f), SmartVisionColors.Success, Icons.Default.CheckCircle)
-        ConnectionState.SIMULATED -> Triple(SmartVisionColors.Warning.copy(alpha = 0.18f), SmartVisionColors.Warning, Icons.Default.Science)
         ConnectionState.CONNECTING -> Triple(SmartVisionColors.Secondary.copy(alpha = 0.15f), SmartVisionColors.Secondary, Icons.Default.Info)
         ConnectionState.STALE, ConnectionState.DEGRADED -> Triple(SmartVisionColors.Warning.copy(alpha = 0.18f), SmartVisionColors.Warning, Icons.Default.Warning)
         ConnectionState.ERROR -> Triple(SmartVisionColors.Critical.copy(alpha = 0.16f), SmartVisionColors.Critical, Icons.Default.Error)
@@ -193,7 +157,7 @@ fun LargeAccessibleActionCard(
 @Composable
 fun TofHeatmapGrid(
     frame: TofFrame?,
-    showCentimetres: Boolean,
+    showMetres: Boolean,
     selectedZoneIndex: Int?,
     onZoneSelected: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -221,7 +185,11 @@ fun TofHeatmapGrid(
                         .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("No VL53L5CX ToF data received", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "VL53L5CX sensor unavailable. Connect glasses to view 8x8 heatmap.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             } else {
                 for (r in 0 until frame.rows) {
@@ -242,8 +210,8 @@ fun TofHeatmapGrid(
                             }
                             val label = if (!valid) {
                                 "INV"
-                            } else if (showCentimetres) {
-                                "${distMm / 10}"
+                            } else if (showMetres) {
+                                "%.1f".format(distMm / 1000f)
                             } else {
                                 "$distMm"
                             }
@@ -311,7 +279,7 @@ fun SerialPlotterCanvas(
                     .height(160.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Waiting for sensor plot samples...", color = Color(0xFF94A3B8))
+                Text("Waiting for live sensor measurements...", color = Color(0xFF94A3B8))
             }
         } else {
             val allValues = samples.flatMap { s -> signalList.mapNotNull { s.values[it] } }
@@ -337,7 +305,6 @@ fun SerialPlotterCanvas(
                 val w = size.width
                 val h = size.height
 
-                // Grid lines
                 for (i in 0..4) {
                     val y = h * (i / 4f)
                     drawLine(
@@ -394,7 +361,6 @@ fun SerialPlotterCanvas(
 fun CameraDetectionOverlay(
     bitmap: Bitmap?,
     detections: List<DetectionResult>,
-    isSimulated: Boolean,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -408,7 +374,7 @@ fun CameraDetectionOverlay(
         if (bitmap != null) {
             Image(
                 bitmap = bitmap.asImageBitmap(),
-                contentDescription = if (isSimulated) "Simulated camera preview" else "Live camera preview",
+                contentDescription = "Live camera preview",
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier.fillMaxSize()
             )
@@ -416,7 +382,6 @@ fun CameraDetectionOverlay(
                 val w = size.width
                 val h = size.height
 
-                // Region dividers (0-33% LEFT, 33-66% CENTRE, 66-100% RIGHT)
                 drawLine(Color.White.copy(alpha = 0.25f), Offset(w / 3f, 0f), Offset(w / 3f, h), 1.5f)
                 drawLine(Color.White.copy(alpha = 0.25f), Offset(2f * w / 3f, 0f), Offset(2f * w / 3f, h), 1.5f)
 
@@ -441,7 +406,7 @@ fun CameraDetectionOverlay(
             }
         } else {
             Text(
-                text = "Camera stream inactive.\nTap Start Stream to begin.",
+                text = "Camera disconnected.\nConnect glasses or tap Start Stream.",
                 color = Color(0xFF94A3B8),
                 style = MaterialTheme.typography.bodyMedium
             )

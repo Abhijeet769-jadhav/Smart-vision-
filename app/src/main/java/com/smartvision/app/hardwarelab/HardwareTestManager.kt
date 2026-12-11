@@ -11,7 +11,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Facade aggregating all Hardware Testing Lab capabilities for developer diagnostics.
+ * Facade aggregating all Hardware Testing Lab capabilities for real hardware diagnostics.
  */
 @Singleton
 class HardwareTestManager @Inject constructor(
@@ -56,8 +56,7 @@ class HardwareTestManager @Inject constructor(
         _lastSingleTestResult.value = res
         serialMonitorManager.appendLocalLog(
             severity = LogSeverity.INFO,
-            message = "${res.componentName}: ${res.status.label} - ${res.details}",
-            isSimulated = res.isSimulated
+            message = "${res.componentName}: ${res.status.label} - ${res.details}"
         )
         return res
     }
@@ -68,9 +67,26 @@ class HardwareTestManager @Inject constructor(
         _lastExportPath.value = file.absolutePath
         serialMonitorManager.appendLocalLog(
             severity = LogSeverity.INFO,
-            message = "Exported ${format.name} diagnostic report to ${file.name}",
-            isSimulated = hardwareConnectionManager.currentMode.value.isSimulated
+            message = "Exported ${format.name} diagnostic report to ${file.name}"
         )
+        return file.absolutePath
+    }
+
+    fun exportPlotCsv(): String {
+        val csv = serialPlotterManager.exportCsv()
+        val file = reportExporter.writeTextFile("smartvision_plot", "csv", csv)
+        _lastExportPath.value = file.absolutePath
+        serialMonitorManager.appendLocalLog(
+            severity = LogSeverity.INFO,
+            message = "Exported Serial Plotter CSV to ${file.name}"
+        )
+        return file.absolutePath
+    }
+
+    fun exportSerialLogsTxt(): String {
+        val txt = serialMonitorManager.exportLogsAsText()
+        val file = reportExporter.writeTextFile("smartvision_serial", "txt", txt)
+        _lastExportPath.value = file.absolutePath
         return file.absolutePath
     }
 }

@@ -2,9 +2,12 @@ package com.smartvision.app.navigation
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.smartvision.app.BuildConfig
+import com.smartvision.app.connectivity.BleManager
 import com.smartvision.app.core.network.LocalNetworkGuard
 import com.smartvision.app.domain.models.ComponentTestResult
 import com.smartvision.app.domain.models.ComponentTestStatus
+import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.DiagnosticCommand
 import com.smartvision.app.domain.models.GeoPoint
 import com.smartvision.app.domain.models.HardwareSelfTestReport
@@ -14,6 +17,7 @@ import com.smartvision.app.guidance.VoiceIntentParser
 import com.smartvision.app.domain.models.VoiceIntentType
 import com.smartvision.app.hardwarelab.DiagnosticReportExporter
 import com.smartvision.app.hardwarelab.ReportExportFormat
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -70,8 +74,7 @@ class NavigationAndHardwareLabTest {
             ),
             totalDistanceMeters = 222.0,
             estimatedDurationSeconds = 180.0,
-            isSimulatedDemo = true,
-            providerName = "DEMO"
+            providerName = "OpenRouteService"
         )
 
         val onRoute = RouteProgressTracker.evaluateProgress(GeoPoint(18.5205, 73.8500), route, 0)
@@ -124,24 +127,56 @@ class NavigationAndHardwareLabTest {
         val exporter = DiagnosticReportExporter(ctx)
         val report = HardwareSelfTestReport(
             generatedAtIso = "2026-12-09T10:00:00Z",
-            testModeLabel = "Full Simulation",
-            firmwareVersion = "1.0.0-SIM",
+            testModeLabel = "Real Hardware (Wi-Fi)",
+            firmwareVersion = "1.0.0",
             results = listOf(
-                ComponentTestResult("VL53L5CX ToF", ComponentTestStatus.PASS, isSimulated = true, details = "Valid=64/64")
+                ComponentTestResult("VL53L5CX ToF", ComponentTestStatus.PASS, details = "Valid=64/64")
             ),
             packetRateHz = 10.0f,
             packetLossPercent = 0.0f,
             cameraFps = 8.0f,
             cameraResolution = "320x240",
-            knownLimitations = listOf("Simulated test")
+            knownLimitations = listOf("Bench verification")
         )
         val txt = exporter.formatReport(report, ReportExportFormat.TXT)
         val csv = exporter.formatReport(report, ReportExportFormat.CSV)
         val json = exporter.formatReport(report, ReportExportFormat.JSON)
 
-        assertTrue(txt.contains("[SIMULATED]"))
+        assertTrue(txt.contains("VL53L5CX ToF: Passed"))
         assertTrue(csv.contains("VL53L5CX ToF"))
-        assertTrue(json.contains("\"firmware_version\": \"1.0.0-SIM\""))
+        assertTrue(json.contains("\"firmware_version\": \"1.0.0\""))
         assertFalse(json.contains("latitude"))
+    }
+
+    @Test
+    fun enforcesManualBleConnectionAndRejectsUnconfiguredRouting() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val bleManager = BleManager(ctx)
+
+        assertEquals(ConnectionState.DISCONNECTED, bleManager.sensorData.value.connectionState)
+        assertTrue(bleManager.discoveredDevices.value.isEmpty())
+
+        // Attempting connect without selecting a discovered device address must never connect
+        bleManager.connect(null)
+        assertFalse(bleManager.sensorData.value.connectionState.isOperational)
+        bleManager.connect("   ")
+        assertFalse(bleManager.sensorData.value.connectionState.isOperational)
+        bleManager.reconnect()
+        assertFalse(bleManager.sensorData.value.connectionState.isOperational)
+
+        val orsClient = OpenRouteServiceClient()
+        if (BuildConfig.ORS_API_KEY.isBlank()) {
+            assertFalse(orsClient.hasApiKey())
+            val searchRes = orsClient.searchDestinations("College Library", null)
+            assertTrue(searchRes.isFailure)
+            assertTrue(searchRes.exceptionOrNull()?.message?.contains("ORS_API_KEY") == true)
+
+            val routeRes = orsClient.buildWalkingRoute(
+                GeoPoint(18.5200, 73.8500),
+                GeoPoint(18.5220, 73.8500),
+                "College Library"
+            )
+            assertTrue(routeRes.isFailure)
+        }
     }
 }

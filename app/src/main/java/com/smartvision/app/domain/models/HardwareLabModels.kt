@@ -1,15 +1,15 @@
 package com.smartvision.app.domain.models
 
 enum class DiagnosticCommand(val commandName: String, val description: String, val disruptiveToAssistance: Boolean = false) {
-    PING("PING", "Measure BLE round-trip latency"),
+    PING("PING", "Measure round-trip latency"),
     GET_STATUS("GET_STATUS", "Query ESP32 board and sensor status"),
     GET_VERSION("GET_VERSION", "Query firmware version and capabilities"),
     GET_SENSOR_STATUS("GET_SENSOR_STATUS", "Query VL53L5CX and LSM6DS0 health"),
     TEST_CAMERA("TEST_CAMERA", "Run onboard camera health check", disruptiveToAssistance = true),
     TEST_TOF("TEST_TOF", "Run VL53L5CX single-frame self-check", disruptiveToAssistance = true),
     TEST_IMU("TEST_IMU", "Run LSM6DS0 WHO_AM_I and sample check", disruptiveToAssistance = true),
-    START_SENSOR_STREAM("START_SENSOR_STREAM", "Start 10 Hz BLE sensor stream"),
-    STOP_SENSOR_STREAM("STOP_SENSOR_STREAM", "Stop BLE sensor stream", disruptiveToAssistance = true),
+    START_SENSOR_STREAM("START_SENSOR_STREAM", "Start 10 Hz sensor stream"),
+    STOP_SENSOR_STREAM("STOP_SENSOR_STREAM", "Stop sensor stream", disruptiveToAssistance = true),
     START_CAMERA("START_CAMERA", "Start Wi-Fi camera HTTP server"),
     STOP_CAMERA("STOP_CAMERA", "Stop Wi-Fi camera HTTP server", disruptiveToAssistance = true),
     GET_BATTERY("GET_BATTERY", "Query battery telemetry if supported");
@@ -28,8 +28,7 @@ data class DiagnosticCommandResponse(
     val status: String,
     val code: Int,
     val latencyMs: Long,
-    val payloadJson: String,
-    val isSimulated: Boolean = false
+    val payloadJson: String
 )
 
 enum class LogSeverity(val tag: String) {
@@ -46,8 +45,7 @@ data class SerialLogEntry(
     val timestampText: String,
     val epochMs: Long,
     val severity: LogSeverity,
-    val message: String,
-    val isSimulated: Boolean = false
+    val message: String
 )
 
 enum class PlotSignal(val label: String, val unit: String) {
@@ -72,17 +70,17 @@ data class PlotSample(
 )
 
 enum class ComponentTestStatus(val label: String) {
-    PASS("PASS"),
-    FAIL("FAIL"),
-    NOT_CONNECTED("NOT CONNECTED"),
-    NOT_SUPPORTED("NOT SUPPORTED"),
-    NOT_TESTED("NOT TESTED")
+    NOT_TESTED("Not tested"),
+    TESTING("Testing"),
+    PASS("Passed"),
+    FAIL("Failed"),
+    NOT_CONNECTED("Hardware not connected"),
+    NOT_SUPPORTED("Unsupported by firmware")
 }
 
 data class ComponentTestResult(
     val componentName: String,
     val status: ComponentTestStatus,
-    val isSimulated: Boolean,
     val details: String,
     val measuredLatencyMs: Long? = null
 )

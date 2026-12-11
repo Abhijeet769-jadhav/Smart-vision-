@@ -4,6 +4,7 @@ import com.smartvision.app.core.config.AppSettings
 import com.smartvision.app.core.config.AppThemeMode
 import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.core.config.OperatingHardwareMode
+import com.smartvision.app.core.config.WarningVerbosity
 import com.smartvision.app.core.config.WifiTopologyMode
 import com.smartvision.app.domain.models.CameraFrame
 import com.smartvision.app.domain.models.CameraMetrics
@@ -48,7 +49,6 @@ interface CameraFrameProvider {
 
 interface NavigationRouteProvider {
     val providerName: String
-    val isSimulatedDemo: Boolean
 
     suspend fun searchDestinations(query: String, near: GeoPoint?): Result<List<DestinationCandidate>>
     suspend fun buildWalkingRoute(
@@ -74,6 +74,9 @@ interface SettingsRepository {
     suspend fun setWifiTopology(topology: WifiTopologyMode)
     suspend fun setLanguageCode(code: String)
     suspend fun setTtsSpeechRate(rate: Float)
+    suspend fun setTtsSpeechPitch(pitch: Float)
+    suspend fun setWarningVerbosity(verbosity: WarningVerbosity)
+    suspend fun setHapticFeedback(enabled: Boolean)
     suspend fun setDetectionConfidence(threshold: Float)
     suspend fun setDistanceThresholds(thresholds: DistanceThresholdsCm)
     suspend fun setAlertCooldownMs(cooldownMs: Long)

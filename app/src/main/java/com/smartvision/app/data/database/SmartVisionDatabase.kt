@@ -15,8 +15,7 @@ data class DiagnosticLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val epochMs: Long,
     val severity: String,
-    val message: String,
-    val isSimulated: Boolean
+    val message: String
 )
 
 @Entity(tableName = "recent_destinations")
@@ -54,7 +53,7 @@ interface RecentDestinationDao {
 
 @Database(
     entities = [DiagnosticLogEntity::class, RecentDestinationEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SmartVisionDatabase : RoomDatabase() {

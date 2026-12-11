@@ -33,7 +33,7 @@ class TofAndImuTest {
             distancesMm = distances,
             validityFlags = validity,
             sensorStatus = SensorHealthStatus.OK,
-            provenance = DataProvenance.SIMULATED
+            provenance = DataProvenance.REAL_HARDWARE
         )
 
         val summary = processor.summarize(frame, TofZoneMappingConfig(), nowElapsedMs = 1_100L)

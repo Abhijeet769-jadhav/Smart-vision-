@@ -13,7 +13,7 @@ data class TofFrame(
     val distancesMm: IntArray,
     val validityFlags: IntArray,
     val sensorStatus: SensorHealthStatus = SensorHealthStatus.OK,
-    val provenance: DataProvenance = DataProvenance.SIMULATED
+    val provenance: DataProvenance = DataProvenance.REAL_HARDWARE
 ) {
     init {
         require(distancesMm.size == rows * columns) { "distancesMm must contain rows*columns elements" }
@@ -93,7 +93,7 @@ data class ImuSample(
     val pitchDeg: Float = 0f,
     val relativeYawDeg: Float = 0f,
     val sensorStatus: SensorHealthStatus = SensorHealthStatus.OK,
-    val provenance: DataProvenance = DataProvenance.SIMULATED
+    val provenance: DataProvenance = DataProvenance.REAL_HARDWARE
 )
 
 /**

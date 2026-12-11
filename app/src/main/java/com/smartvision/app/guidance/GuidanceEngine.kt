@@ -3,12 +3,17 @@ package com.smartvision.app.guidance
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import com.smartvision.app.ai.SensorFusionEngine
 import com.smartvision.app.audio.AudioPriorityManager
 import com.smartvision.app.audio.BluetoothAudioManager
 import com.smartvision.app.audio.SpeechRecognitionManager
 import com.smartvision.app.audio.TextToSpeechManager
 import com.smartvision.app.connectivity.HardwareConnectionManager
+import com.smartvision.app.core.config.AppSettings
+import com.smartvision.app.core.config.OperatingHardwareMode
 import com.smartvision.app.domain.models.AudioPriority
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.NavigationStatus
@@ -36,9 +41,9 @@ import kotlin.math.roundToInt
 /**
  * Central SmartVision guidance engine coordinating:
  * - Simultaneous Walking Assistance (local AI + ToF + IMU) and GPS Navigation
- * - Audio priority scheduling (P0 critical/failure -> P4 status)
+ * - Audio priority scheduling (P0 critical/failure -> P4 status) + haptic alerts
  * - Deterministic voice command execution & confirmation flows
- * - Explicit sensor/audio disconnect announcements
+ * - Manual hardware connection policy (never auto-connects Bluetooth/ESP32)
  */
 @Singleton
 class GuidanceEngine @Inject constructor(
@@ -68,6 +73,7 @@ class GuidanceEngine @Inject constructor(
     private val _latestHazard = MutableStateFlow<ObstacleHazard?>(null)
     val latestHazard: StateFlow<ObstacleHazard?> = _latestHazard.asStateFlow()
 
+    private var latestSettings = AppSettings()
     private var fusionObserverJob: Job? = null
     private var previousSensorState: ConnectionState = ConnectionState.DISCONNECTED
     private var previousBtConnected: Boolean = false
@@ -75,7 +81,9 @@ class GuidanceEngine @Inject constructor(
     init {
         scope.launch {
             settingsRepository.settings.collect { s ->
+                latestSettings = s
                 textToSpeechManager.setSpeechRate(s.ttsSpeechRate)
+                textToSpeechManager.setSpeechPitch(s.ttsSpeechPitch)
                 audioPriorityManager.defaultCooldownMs = s.alertCooldownMs
                 audioPriorityManager.criticalCooldownMs = s.criticalCooldownMs
             }
@@ -113,28 +121,34 @@ class GuidanceEngine @Inject constructor(
 
     fun startWalkingAssistance() {
         if (_isWalkingAssistanceActive.value) return
-        _isWalkingAssistanceActive.value = true
         bluetoothAudioManager.refreshAudioDevices()
-        startServiceCompat(WalkingAssistanceService::class.java)
 
-        scope.launch {
-            if (hardwareConnectionManager.sensorData.value.connectionState == ConnectionState.DISCONNECTED) {
-                hardwareConnectionManager.connectGlasses()
+        val mode = hardwareConnectionManager.currentMode.value
+        val sensorConnected = hardwareConnectionManager.sensorData.value.connectionState.isOperational
+        val camConnected = hardwareConnectionManager.cameraMetrics.value.connectionState.isOperational
+
+        if (mode == OperatingHardwareMode.PHONE_CAMERA_ONLY) {
+            scope.launch {
+                if (!camConnected) {
+                    hardwareConnectionManager.startCameraStream()
+                }
             }
-            if (hardwareConnectionManager.cameraMetrics.value.connectionState == ConnectionState.DISCONNECTED) {
-                hardwareConnectionManager.startCameraStream()
-            }
+        } else if (!sensorConnected && !camConnected) {
+            // Strict manual hardware connection: never auto-connect BLE/glasses here
+            alertManager.emitAlert(
+                "assist_not_connected",
+                "SmartVision glasses are not connected. Connect your device to start environmental assistance.",
+                AudioPriority.P4_STATUS
+            )
+            return
         }
 
+        _isWalkingAssistanceActive.value = true
+        startServiceCompat(WalkingAssistanceService::class.java)
         sensorFusionEngine.start()
         observeFusionAndConnectivity()
 
-        val modePrefix = if (hardwareConnectionManager.currentMode.value.isSimulated) {
-            "Walking assistance started in simulation mode."
-        } else {
-            "Walking assistance started."
-        }
-        alertManager.emitAlert("assist_start", modePrefix, AudioPriority.P4_STATUS)
+        alertManager.emitAlert("assist_start", "Walking assistance started.", AudioPriority.P4_STATUS)
     }
 
     fun stopWalkingAssistance() {
@@ -153,7 +167,12 @@ class GuidanceEngine @Inject constructor(
     }
 
     fun startVoiceCommandListening() {
-        speechRecognitionManager.startListening { transcript ->
+        val localeTag = when (latestSettings.languageCode) {
+            "hi" -> "hi-IN"
+            "mr" -> "mr-IN"
+            else -> "en-US"
+        }
+        speechRecognitionManager.startListening(languageCode = localeTag) { transcript ->
             scope.launch {
                 processVoiceTranscript(transcript)
             }
@@ -165,7 +184,7 @@ class GuidanceEngine @Inject constructor(
     }
 
     suspend fun processVoiceTranscript(transcript: String): VoiceIntent {
-        val intent = voiceIntentParser.parse(transcript)
+        val intent = voiceIntentParser.parse(transcript, latestSettings.languageCode)
         _lastInterpretedIntent.value = intent
         executeVoiceIntent(intent)
         return intent
@@ -184,13 +203,13 @@ class GuidanceEngine @Inject constructor(
                     val results = navigationEngine.searchDestinations(dest)
                     val top = results.firstOrNull()
                     if (top != null) {
-                        val demoLabel = if (top.isDemo) " demo route" else ""
                         speakStatus(
                             "nav_confirm",
-                            "Found ${top.name}$demoLabel. Say yes to start navigation, or no to cancel."
+                            "Found ${top.name}. Say yes to start navigation, or no to cancel."
                         )
                     } else {
-                        speakStatus("nav_not_found", "Could not find destination $dest.")
+                        val err = navigationEngine.state.value.errorMessage
+                        speakStatus("nav_not_found", err ?: "Could not find destination $dest.")
                     }
                 }
             }
@@ -255,15 +274,17 @@ class GuidanceEngine @Inject constructor(
                         val metres = snap.tofSummary.centreMinMm / 1000.0
                         String.format(Locale.US, "Nearest centre reading approximately %.1f metres.", metres)
                     }
-                    else -> "No object or distance reading currently detected."
+                    else -> "No object or distance reading currently available."
                 }
                 speakStatus("what_ahead", msg)
             }
 
             VoiceIntentType.CONNECT_GLASSES -> {
-                speakStatus("connect_glasses", "Connecting to SmartVision glasses.")
-                hardwareConnectionManager.connectGlasses()
-                hardwareConnectionManager.startCameraStream()
+                // Manual device selection required; instruct user rather than auto-connecting
+                speakStatus(
+                    "connect_glasses_manual",
+                    "Open Devices and scan to select your SmartVision glasses before connecting."
+                )
             }
 
             VoiceIntentType.CHECK_DEVICE_STATUS -> {
@@ -282,7 +303,7 @@ class GuidanceEngine @Inject constructor(
                 val msg = if (pct != null) {
                     "Smart glasses battery is $pct percent."
                 } else {
-                    "Battery telemetry unavailable."
+                    "Battery telemetry unsupported by firmware."
                 }
                 speakStatus("battery_status", msg)
             }
@@ -301,11 +322,16 @@ class GuidanceEngine @Inject constructor(
                 sensorFusionEngine.snapshot.collect { snap ->
                     _latestHazard.value = snap.activeHazard
                     snap.activeHazard?.let { hazard ->
-                        alertManager.emitAlert(
+                        val sent = alertManager.emitAlert(
                             dedupKey = "hazard_${hazard.riskLevel.name}_${hazard.direction?.name ?: "NONE"}",
                             message = hazard.spokenMessage,
                             priority = hazard.priority
                         )
+                        if (sent && latestSettings.hapticFeedbackEnabled &&
+                            hazard.priority.level <= AudioPriority.P1_OBSTACLE_WARNING.level
+                        ) {
+                            triggerHapticAlert(isCritical = hazard.priority == AudioPriority.P0_CRITICAL)
+                        }
                     }
                 }
             }
@@ -329,6 +355,23 @@ class GuidanceEngine @Inject constructor(
                     }
                     previousSensorState = state
                 }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun triggerHapticAlert(isCritical: Boolean) {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+            if (!vibrator.hasVibrator()) return
+            if (isCritical) {
+                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 140, 80, 180), -1))
+            } else {
+                vibrator.vibrate(VibrationEffect.createOneShot(110L, VibrationEffect.DEFAULT_AMPLITUDE))
             }
         }
     }

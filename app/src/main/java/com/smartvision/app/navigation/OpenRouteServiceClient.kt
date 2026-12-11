@@ -46,7 +46,6 @@ interface OpenRouteServiceApi {
 class OpenRouteServiceClient @Inject constructor() : NavigationRouteProvider {
 
     override val providerName: String = "OpenRouteService (foot-walking)"
-    override val isSimulatedDemo: Boolean = false
 
     private val api: OpenRouteServiceApi by lazy {
         val logging = HttpLoggingInterceptor().apply {
@@ -124,8 +123,7 @@ class OpenRouteServiceClient @Inject constructor() : NavigationRouteProvider {
                     id = id,
                     name = name,
                     subtitle = subtitle,
-                    location = GeoPoint(lat, lon),
-                    isDemo = false
+                    location = GeoPoint(lat, lon)
                 )
             )
         }
@@ -183,7 +181,6 @@ class OpenRouteServiceClient @Inject constructor() : NavigationRouteProvider {
             steps = steps,
             totalDistanceMeters = totalDistance,
             estimatedDurationSeconds = totalDuration,
-            isSimulatedDemo = false,
             providerName = providerName
         )
     }

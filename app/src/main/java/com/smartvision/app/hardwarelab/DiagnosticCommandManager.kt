@@ -29,20 +29,17 @@ class DiagnosticCommandManager @Inject constructor(
     suspend fun executeRawInput(rawInput: String): DiagnosticCommandResponse {
         val parsed = DiagnosticCommand.fromInput(rawInput)
         if (parsed == null) {
-            val isSim = hardwareConnectionManager.currentMode.value.isSimulated
             val resp = DiagnosticCommandResponse(
                 requestId = 0,
                 command = rawInput.trim().ifBlank { "<EMPTY>" },
                 status = "UNSUPPORTED_COMMAND",
                 code = 1,
                 latencyMs = 0L,
-                payloadJson = "{\"error\":\"Command not in allowlist. Allowed: ${DiagnosticCommand.entries.joinToString { it.commandName }}\"}",
-                isSimulated = isSim
+                payloadJson = "{\"error\":\"Command not in allowlist. Allowed: ${DiagnosticCommand.entries.joinToString { it.commandName }}\"}"
             )
             serialMonitorManager.appendLocalLog(
                 LogSeverity.WARN,
-                "Blocked non-allowlisted command '${resp.command}'",
-                isSimulated = isSim
+                "Blocked non-allowlisted command '${resp.command}'"
             )
             _lastResponse.value = resp
             return resp
@@ -51,7 +48,6 @@ class DiagnosticCommandManager @Inject constructor(
     }
 
     suspend fun execute(command: DiagnosticCommand): DiagnosticCommandResponse {
-        val isSim = hardwareConnectionManager.currentMode.value.isSimulated
         if (command.disruptiveToAssistance && guidanceEngine.isWalkingAssistanceActive.value) {
             val resp = DiagnosticCommandResponse(
                 requestId = 0,
@@ -59,13 +55,11 @@ class DiagnosticCommandManager @Inject constructor(
                 status = "BUSY_ASSISTANCE_ACTIVE",
                 code = 3,
                 latencyMs = 0L,
-                payloadJson = "{\"error\":\"Blocked disruptive command while Walking Assistance is active\"}",
-                isSimulated = isSim
+                payloadJson = "{\"error\":\"Blocked disruptive command while Walking Assistance is active\"}"
             )
             serialMonitorManager.appendLocalLog(
                 LogSeverity.WARN,
-                "Blocked ${command.commandName}: stop Walking Assistance first.",
-                isSimulated = isSim
+                "Blocked ${command.commandName}: stop Walking Assistance first."
             )
             _lastResponse.value = resp
             return resp

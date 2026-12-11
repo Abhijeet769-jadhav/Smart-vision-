@@ -99,6 +99,7 @@ class WifiSensorProvider @Inject constructor(
     private val logCounter = AtomicLong(1)
     private val pollSequence = AtomicLong(1)
     private val startedElapsedMs = SystemClock.elapsedRealtime()
+    private val recentImuSamples = java.util.ArrayDeque<ImuSample>()
 
     private var rateWindowStartMs = SystemClock.elapsedRealtime()
     private var rateSamples = 0
@@ -118,6 +119,17 @@ class WifiSensorProvider @Inject constructor(
     fun zeroImuReference() {
         imuFilter.zeroReference()
         emitLog(LogSeverity.INFO, "Wi-Fi IMU zero-reference applied.")
+    }
+
+    fun calibrateGyroBias(): Boolean {
+        val samples = synchronized(recentImuSamples) { recentImuSamples.toList() }
+        if (samples.isEmpty()) {
+            emitLog(LogSeverity.WARN, "Cannot calibrate IMU: no live LSM6DS0 samples received yet.")
+            return false
+        }
+        imuFilter.calibrateGyroBias(samples)
+        emitLog(LogSeverity.INFO, "Wi-Fi LSM6DS0 gyro bias calibrated from ${samples.size} samples.")
+        return true
     }
 
     private fun buildClient(): OkHttpClient {
@@ -246,8 +258,7 @@ class WifiSensorProvider @Inject constructor(
                         status = obj?.optString("status", "OK") ?: "OK",
                         code = obj?.optInt("code", 0) ?: 0,
                         latencyMs = latency,
-                        payloadJson = body,
-                        isSimulated = false
+                        payloadJson = body
                     )
                 }
                 null
@@ -280,8 +291,7 @@ class WifiSensorProvider @Inject constructor(
                                 status = "OK",
                                 code = 0,
                                 latencyMs = latency,
-                                payloadJson = body,
-                                isSimulated = false
+                                payloadJson = body
                             )
                         }
                     }
@@ -383,6 +393,10 @@ class WifiSensorProvider @Inject constructor(
                     sensorStatus = SensorHealthStatus.OK,
                     provenance = DataProvenance.REAL_HARDWARE
                 )
+                synchronized(recentImuSamples) {
+                    if (recentImuSamples.size >= 25) recentImuSamples.pollFirst()
+                    recentImuSamples.addLast(raw)
+                }
                 imuFilter.update(raw)
             } else {
                 null
@@ -493,8 +507,7 @@ class WifiSensorProvider @Inject constructor(
                 timestampText = TimeUtils.formatHms(),
                 epochMs = System.currentTimeMillis(),
                 severity = severity,
-                message = message,
-                isSimulated = false
+                message = message
             )
         )
     }

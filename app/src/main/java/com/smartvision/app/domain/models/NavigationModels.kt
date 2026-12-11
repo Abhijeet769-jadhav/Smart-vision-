@@ -18,8 +18,7 @@ data class DestinationCandidate(
     val id: String,
     val name: String,
     val subtitle: String,
-    val location: GeoPoint,
-    val isDemo: Boolean = false
+    val location: GeoPoint
 )
 
 data class RouteStep(
@@ -38,7 +37,6 @@ data class WalkingRoute(
     val steps: List<RouteStep>,
     val totalDistanceMeters: Double,
     val estimatedDurationSeconds: Double,
-    val isSimulatedDemo: Boolean,
     val providerName: String
 )
 
@@ -62,7 +60,6 @@ data class NavigationState(
     val remainingEtaSeconds: Double = 0.0,
     val nextInstruction: String = "",
     val offRouteDistanceMeters: Double = 0.0,
-    val isDemoMode: Boolean = false,
     val internetAvailable: Boolean = true,
     val errorMessage: String? = null
 )

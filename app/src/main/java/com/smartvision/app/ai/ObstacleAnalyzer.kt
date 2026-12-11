@@ -2,6 +2,7 @@ package com.smartvision.app.ai
 
 import android.os.SystemClock
 import com.smartvision.app.core.config.DistanceThresholdsCm
+import com.smartvision.app.core.config.WarningVerbosity
 import com.smartvision.app.domain.models.AudioPriority
 import com.smartvision.app.domain.models.DataProvenance
 import com.smartvision.app.domain.models.DetectionResult
@@ -43,6 +44,7 @@ class ObstacleAnalyzer @Inject constructor() {
         imuSample: ImuSample?,
         thresholdsCm: DistanceThresholdsCm,
         cameraProvenance: DataProvenance,
+        verbosity: WarningVerbosity = WarningVerbosity.DETAILED,
         nowElapsedMs: Long = SystemClock.elapsedRealtime()
     ): Pair<List<DetectionResult>, ObstacleHazard?> {
         val rapidHeadTurn = imuSample != null && abs(imuSample.gyroZ) > MAX_STABLE_HEAD_YAW_RATE_DPS
@@ -117,7 +119,8 @@ class ObstacleAnalyzer @Inject constructor() {
                     direction = dir,
                     matchedObject = matchingDet?.label,
                     distanceMm = distMm,
-                    distanceReliable = matchingDet != null && !rapidHeadTurn
+                    distanceReliable = matchingDet != null && !rapidHeadTurn,
+                    verbosity = verbosity
                 )
 
                 val priority = when (risk) {
@@ -181,11 +184,21 @@ class ObstacleAnalyzer @Inject constructor() {
         direction: RelativeDirection,
         matchedObject: String?,
         distanceMm: Int,
-        distanceReliable: Boolean
+        distanceReliable: Boolean,
+        verbosity: WarningVerbosity
     ): String {
         val metres = distanceMm / 1000.0
         val distText = String.format(Locale.US, "%.1f metres", metres)
         val objPretty = matchedObject?.replaceFirstChar { it.uppercase() }
+
+        if (verbosity == WarningVerbosity.CONCISE) {
+            return when (risk) {
+                ObstacleRiskLevel.CRITICAL -> "Stop. ${objPretty ?: "Obstacle"} ${direction.spokenLabel}."
+                ObstacleRiskLevel.WARNING -> "Caution. ${objPretty ?: "Obstacle"} ${direction.spokenLabel}."
+                ObstacleRiskLevel.AWARENESS -> "${objPretty ?: "Obstacle"} ${direction.spokenLabel}."
+                ObstacleRiskLevel.NONE -> ""
+            }
+        }
 
         return when (risk) {
             ObstacleRiskLevel.CRITICAL -> {

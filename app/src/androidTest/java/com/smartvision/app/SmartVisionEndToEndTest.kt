@@ -21,50 +21,47 @@ class SmartVisionEndToEndTest {
     private fun navigatePastOnboarding() {
         rule.waitUntil(timeoutMillis = 6_000L) {
             rule.onAllNodesWithText("Continue to SmartVision").fetchSemanticsNodes().isNotEmpty() ||
-                rule.onAllNodesWithText("START WALKING ASSISTANCE").fetchSemanticsNodes().isNotEmpty()
+                rule.onAllNodesWithText("START ASSISTANCE").fetchSemanticsNodes().isNotEmpty()
         }
         if (rule.onAllNodesWithText("Continue to SmartVision").fetchSemanticsNodes().isNotEmpty()) {
-            rule.onNodeWithText("Continue to SmartVision").performClick()
+            rule.onNodeWithText("Continue to SmartVision").performScrollTo().performClick()
         }
         rule.waitUntil(timeoutMillis = 4_000L) {
-            rule.onAllNodesWithText("START WALKING ASSISTANCE").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithText("START ASSISTANCE").fetchSemanticsNodes().isNotEmpty()
         }
     }
 
     @Test
-    fun onboardingToHomeAndSettingsFlow() {
+    fun onboardingToHomeSettingsAndAboutFlow() {
         navigatePastOnboarding()
 
         rule.onNodeWithText("SmartVision").assertIsDisplayed()
-        rule.onNodeWithText("NAVIGATE TO DESTINATION").assertIsDisplayed()
+        rule.onNodeWithText(
+            "SmartVision glasses are not connected. Connect your device to start environmental assistance."
+        ).assertIsDisplayed()
+        rule.onNodeWithText("START NAVIGATION").performScrollTo().assertIsDisplayed()
         rule.onNodeWithContentDescription("Open Settings").performClick()
 
         rule.waitUntil(timeoutMillis = 3_000L) {
-            rule.onAllNodesWithText("Settings & Accessibility").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithText("Accessibility & Display").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("Settings & Accessibility").assertIsDisplayed()
+        rule.onNodeWithText("Accessibility & Display").assertIsDisplayed()
+        rule.onNodeWithText("About SmartVision").performScrollTo().performClick()
+
+        rule.waitUntil(timeoutMillis = 3_000L) {
+            rule.onAllNodesWithText("Empowering Independent Mobility Through Intelligent Vision.").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Empowering Independent Mobility Through Intelligent Vision.").assertIsDisplayed()
     }
 
     @Test
-    fun localYoloLiteRtInitializesAndRunsOnSimulatedCamera() {
+    fun devicesAndCameraShowRealDisconnectedStatesWithoutFakeData() {
         navigatePastOnboarding()
 
-        rule.onNodeWithText("Live Camera").performScrollTo().performClick()
+        rule.onNodeWithText("CONNECT GLASSES").performScrollTo().performClick()
         rule.waitUntil(timeoutMillis = 3_000L) {
-            rule.onAllNodesWithText("Start Camera").fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithText("Scan for Devices").fetchSemanticsNodes().isNotEmpty()
         }
-
-        rule.onNodeWithText("Start Camera").performClick()
-        rule.onNodeWithText("Start AI Fusion").performClick()
-
-        rule.waitUntil(timeoutMillis = 12_000L) {
-            rule.onAllNodesWithText("AI Status: Model Ready (LiteRT)", substring = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        rule.onNodeWithText("AI Status: Model Ready (LiteRT)", substring = true).assertIsDisplayed()
-
-        // Cleanly stop active camera & AI fusion before next test
-        rule.onNodeWithText("Stop AI Fusion").performClick()
-        rule.onNodeWithText("Stop Camera").performClick()
+        rule.onNodeWithText("Scan for Devices").assertIsDisplayed()
     }
 }

@@ -18,8 +18,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Arduino IDE-style Wireless Serial Monitor manager with bounded ring buffer,
- * pause/resume, severity filtering, search, local log clear, and export formatting.
+ * Arduino IDE-style Wireless Serial Monitor manager fed strictly by actual firmware/BLE/Wi-Fi
+ * logs and local diagnostic commands. Never emits dummy log entries.
  */
 @Singleton
 class SerialMonitorManager @Inject constructor(
@@ -54,15 +54,14 @@ class SerialMonitorManager @Inject constructor(
         }
     }
 
-    fun appendLocalLog(severity: LogSeverity, message: String, isSimulated: Boolean) {
+    fun appendLocalLog(severity: LogSeverity, message: String) {
         appendEntry(
             SerialLogEntry(
                 id = localIdCounter.getAndIncrement(),
                 timestampText = TimeUtils.formatHms(),
                 epochMs = System.currentTimeMillis(),
                 severity = severity,
-                message = message,
-                isSimulated = isSimulated
+                message = message
             )
         )
     }
@@ -82,8 +81,7 @@ class SerialMonitorManager @Inject constructor(
                     DiagnosticLogEntity(
                         epochMs = entry.epochMs,
                         severity = entry.severity.tag,
-                        message = entry.message,
-                        isSimulated = entry.isSimulated
+                        message = entry.message
                     )
                 )
             }
@@ -132,8 +130,7 @@ class SerialMonitorManager @Inject constructor(
     }
 
     fun exportLogsAsText(): String = filteredLogs().joinToString("\n") { entry ->
-        val simPrefix = if (entry.isSimulated) "[SIM] " else ""
-        "[${entry.timestampText}] ${entry.severity.tag}: $simPrefix${entry.message}"
+        "[${entry.timestampText}] ${entry.severity.tag}: ${entry.message}"
     }
 
     companion object {

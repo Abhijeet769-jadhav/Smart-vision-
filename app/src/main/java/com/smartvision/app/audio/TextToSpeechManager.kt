@@ -21,6 +21,7 @@ class TextToSpeechManager @Inject constructor(
 
     private var tts: TextToSpeech? = null
     private var speechRate: Float = 1.0f
+    private var speechPitch: Float = 1.0f
 
     private val _isReady = MutableStateFlow(false)
     val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -43,6 +44,7 @@ class TextToSpeechManager @Inject constructor(
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale.ENGLISH
             tts?.setSpeechRate(speechRate)
+            tts?.setPitch(speechPitch)
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     _isSpeaking.value = true
@@ -76,6 +78,11 @@ class TextToSpeechManager @Inject constructor(
     fun setSpeechRate(rate: Float) {
         speechRate = rate.coerceIn(0.6f, 1.8f)
         tts?.setSpeechRate(speechRate)
+    }
+
+    fun setSpeechPitch(pitch: Float) {
+        speechPitch = pitch.coerceIn(0.7f, 1.5f)
+        tts?.setPitch(speechPitch)
     }
 
     fun speak(text: String, interrupt: Boolean) {

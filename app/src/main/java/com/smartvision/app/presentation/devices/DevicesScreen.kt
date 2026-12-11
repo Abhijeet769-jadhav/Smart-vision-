@@ -1,5 +1,6 @@
 package com.smartvision.app.presentation.devices
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,11 +34,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.smartvision.app.core.config.OperatingHardwareMode
 import com.smartvision.app.core.config.WifiTopologyMode
 import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.ConnectionStatusBadge
 import com.smartvision.app.presentation.components.SectionHeading
-import com.smartvision.app.presentation.components.SimulationBanner
+import java.net.URI
 
 @Composable
 fun DevicesScreen(viewModel: SmartVisionViewModel) {
@@ -49,6 +51,11 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
     val camMetrics by viewModel.cameraMetrics.collectAsStateWithLifecycle()
 
     var cameraUrlInput by remember(settings.esp32CameraUrl) { mutableStateOf(settings.esp32CameraUrl) }
+    var selectedAddress by remember { mutableStateOf<String?>(null) }
+
+    val derivedHost = runCatching { URI(cameraUrlInput.trim()).host }.getOrNull() ?: "192.168.4.1"
+    val isWifiSensorMode = settings.hardwareMode == OperatingHardwareMode.REAL_HARDWARE_WIFI
+    val isBleMode = settings.hardwareMode == OperatingHardwareMode.REAL_HARDWARE
 
     Column(
         modifier = Modifier
@@ -59,11 +66,13 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
     ) {
         SectionHeading("Devices & Connectivity")
 
-        if (settings.hardwareMode.isSimulated) {
-            SimulationBanner("Current hardware mode: ${settings.hardwareMode.label}. Switch to Real Hardware in Settings > Developer Mode to connect physical ESP32-S3.")
-        }
+        Text(
+            text = "Active Mode: ${settings.hardwareMode.label}. Manual connection only.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
-        // BLE Smart Glasses Card
+        // Manual Glasses Connection Card (BLE or Wi-Fi All-in-One)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -79,18 +88,29 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
                     ConnectionStatusBadge(sensorData.connectionState)
                 }
 
+                if (isWifiSensorMode) {
+                    Text(
+                        "Wi-Fi Sensor API: http://$derivedHost:82/api/sensors",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { if (isScanning) viewModel.stopBleScan() else viewModel.startBleScan() },
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Text(if (isScanning) "Stop Scan" else "Scan for Glasses")
+                        Text(if (isScanning) "Stop Scanning" else "Scan for Devices")
                     }
                     OutlinedButton(
                         onClick = {
-                            if (sensorData.connectionState.isOperational) viewModel.disconnectGlasses()
-                            else viewModel.connectGlasses()
+                            if (sensorData.connectionState.isOperational) {
+                                viewModel.disconnectGlasses()
+                            } else {
+                                viewModel.connectGlasses(selectedAddress)
+                            }
                         },
+                        enabled = sensorData.connectionState.isOperational || !isBleMode || selectedAddress != null,
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(if (sensorData.connectionState.isOperational) "Disconnect" else "Connect")
@@ -103,14 +123,22 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Reconnect Glasses")
+                    Text("Reconnect Manually")
                 }
 
-                if (discovered.isNotEmpty()) {
-                    Text("Discovered Devices", style = MaterialTheme.typography.labelLarge)
+                if (discovered.isEmpty()) {
+                    Text(
+                        text = if (isScanning) "Scanning for actual hardware devices..." else "No devices discovered. Tap Scan for Devices.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text("Discovered Devices (Tap to select)", style = MaterialTheme.typography.labelLarge)
                     discovered.forEach { dev ->
+                        val isSelected = selectedAddress == dev.address
                         Card(
-                            onClick = { viewModel.connectGlasses(dev.address) },
+                            onClick = { selectedAddress = dev.address },
+                            border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -121,23 +149,30 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
                                     Text(dev.name, fontWeight = FontWeight.SemiBold)
                                     Text(dev.address, style = MaterialTheme.typography.bodySmall)
                                 }
-                                Text("${dev.rssi} dBm", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    if (dev.rssi != 0) "${dev.rssi} dBm" else "Wi-Fi",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
                             }
                         }
                     }
                 }
 
-                // Telemetry & battery honesty
                 val tel = sensorData.telemetry
+                val rssiText = sensorData.rssiDbm?.let { "$it dBm" } ?: "Measurement unavailable"
                 Text(
-                    "Firmware: ${tel?.firmwareVersion ?: "N/A"} | ToF: ${if (tel?.tofReady == true) "Ready" else "Inactive"} | IMU: ${if (tel?.imuReady == true) "Ready" else "Inactive"}",
+                    "Firmware: ${tel?.firmwareVersion ?: "Unsupported by firmware"} | RSSI: $rssiText",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "VL53L5CX: ${if (tel?.tofReady == true) "Active" else "Sensor unavailable"} | LSM6DS0: ${if (tel?.imuReady == true) "Active" else "Sensor unavailable"}",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
                     text = if (tel?.batteryPercent != null) {
                         "Battery: ${tel.batteryPercent}% (${tel.batteryVoltageMv ?: "?"} mV)"
                     } else {
-                        "Battery telemetry unavailable."
+                        "Battery telemetry unsupported by firmware."
                     },
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -205,7 +240,7 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
             }
         }
 
-        // Bluetooth Earbuds Card
+        // Bluetooth Earbuds Card (no automatic pairing)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -219,7 +254,7 @@ fun DevicesScreen(viewModel: SmartVisionViewModel) {
                         Text("Bluetooth Earbuds & Audio", fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        if (audioStatus.bluetoothConnected) "Connected" else "Not Connected",
+                        if (audioStatus.bluetoothConnected) "Connected" else "Not connected",
                         fontWeight = FontWeight.Bold
                     )
                 }

@@ -21,6 +21,7 @@
     <!-- Audio / Microphone for Bluetooth earbuds & speech recognition -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Camera for smartphone camera fallback testing -->
     <uses-permission android:name="android.permission.CAMERA" />

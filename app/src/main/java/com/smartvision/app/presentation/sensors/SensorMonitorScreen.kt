@@ -24,18 +24,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartvision.app.connectivity.TofProcessor
-import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.ConnectionStatusBadge
 import com.smartvision.app.presentation.components.SectionHeading
-import com.smartvision.app.presentation.components.SimulationBanner
 import com.smartvision.app.presentation.components.TofHeatmapGrid
 
 @Composable
 fun SensorMonitorScreen(viewModel: SmartVisionViewModel) {
     val sensorFrame by viewModel.sensorData.collectAsStateWithLifecycle()
-    var showCm by remember { mutableStateOf(false) }
+    var showMetres by remember { mutableStateOf(false) }
     var selectedZone by remember { mutableStateOf<Int?>(null) }
+    var calibrationMsg by remember { mutableStateOf<String?>(null) }
     val tofProcessor = remember { TofProcessor() }
 
     val tof = sensorFrame.tof
@@ -54,10 +53,6 @@ fun SensorMonitorScreen(viewModel: SmartVisionViewModel) {
             ConnectionStatusBadge(sensorFrame.connectionState)
         }
 
-        if (sensorFrame.connectionState == ConnectionState.SIMULATED) {
-            SimulationBanner("Live ToF & IMU readings below are SIMULATED.")
-        }
-
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
@@ -66,20 +61,20 @@ fun SensorMonitorScreen(viewModel: SmartVisionViewModel) {
                 },
                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
             ) {
-                Text(if (sensorFrame.connectionState.isOperational) "Disconnect" else "Connect Sensor Stream")
+                Text(if (sensorFrame.connectionState.isOperational) "Disconnect" else "Connect Wi-Fi Sensors")
             }
             OutlinedButton(
-                onClick = { showCm = !showCm },
+                onClick = { showMetres = !showMetres },
                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
             ) {
-                Text(if (showCm) "Units: cm" else "Units: mm")
+                Text(if (showMetres) "Units: m" else "Units: mm")
             }
         }
 
         SectionHeading("VL53L5CX 8x8 ToF Heatmap")
         TofHeatmapGrid(
             frame = tof,
-            showCentimetres = showCm,
+            showMetres = showMetres,
             selectedZoneIndex = selectedZone,
             onZoneSelected = { selectedZone = it }
         )
@@ -91,7 +86,7 @@ fun SensorMonitorScreen(viewModel: SmartVisionViewModel) {
                 val mm = tof.distancesMm[idx]
                 val valid = tof.isZoneValid(idx)
                 Text(
-                    text = "Selected Zone [R$r, C$c]: ${if (valid) "$mm mm (${mm / 10} cm)" else "INVALID (flag=${tof.validityFlags[idx]})"}",
+                    text = "Selected Zone [R$r, C$c]: ${if (valid) "$mm mm (${"%.2f".format(mm / 1000f)} m)" else "INVALID (flag=${tof.validityFlags[idx]})"}",
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -100,7 +95,7 @@ fun SensorMonitorScreen(viewModel: SmartVisionViewModel) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "Left: ${summary?.leftMinMm ?: "--"} mm | Centre: ${summary?.centreMinMm ?: "--"} mm | Right: ${summary?.rightMinMm ?: "--"} mm",
+                    "Left: ${summary?.leftMinMm?.let { "$it mm" } ?: "N/A"} | Centre: ${summary?.centreMinMm?.let { "$it mm" } ?: "N/A"} | Right: ${summary?.rightMinMm?.let { "$it mm" } ?: "N/A"}",
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
@@ -108,7 +103,7 @@ fun SensorMonitorScreen(viewModel: SmartVisionViewModel) {
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    "Seq: ${tof?.sequence ?: "--"} | Device TS: ${tof?.deviceTimestampMs ?: "--"} ms",
+                    "Seq: ${tof?.sequence ?: "N/A"} | Device TS: ${tof?.deviceTimestampMs ?: "N/A"} ms",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -116,9 +111,9 @@ fun SensorMonitorScreen(viewModel: SmartVisionViewModel) {
 
         SectionHeading("LSM6DS0 6-Axis IMU")
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (imu == null) {
-                    Text("No LSM6DS0 samples received.")
+                    Text("Sensor unavailable: no live LSM6DS0 samples received.")
                 } else {
                     Text("Accel (m/s²): X=${"%.2f".format(imu.accelX)}, Y=${"%.2f".format(imu.accelY)}, Z=${"%.2f".format(imu.accelZ)}")
                     Text("Gyro (°/s): X=${"%.2f".format(imu.gyroX)}, Y=${"%.2f".format(imu.gyroY)}, Z=${"%.2f".format(imu.gyroZ)}")
@@ -126,11 +121,28 @@ fun SensorMonitorScreen(viewModel: SmartVisionViewModel) {
                         "Roll: ${"%.1f".format(imu.rollDeg)}° | Pitch: ${"%.1f".format(imu.pitchDeg)}° | Rel Yaw: ${"%.1f".format(imu.relativeYawDeg)}° (drifts without magnetometer)",
                         fontWeight = FontWeight.SemiBold
                     )
-                    OutlinedButton(
-                        onClick = { viewModel.zeroImuReference() },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Zero Roll / Pitch Reference")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.zeroImuReference()
+                                calibrationMsg = "Roll/pitch zero-reference applied."
+                            },
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("Zero Reference")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val ok = viewModel.calibrateImuStationary()
+                                calibrationMsg = if (ok) "Gyro bias calibrated." else "Waiting for live IMU samples."
+                            },
+                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("Calibrate Gyro")
+                        }
+                    }
+                    calibrationMsg?.let { msg ->
+                        Text(msg, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

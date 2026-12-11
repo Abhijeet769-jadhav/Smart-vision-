@@ -76,7 +76,7 @@ class AiAndFusionTest {
             rightMinMm = 2200,
             validZoneCount = 60,
             isFresh = true,
-            provenance = DataProvenance.SIMULATED
+            provenance = DataProvenance.REAL_HARDWARE
         )
 
         val (_, hazard) = analyzer.associateAndAnalyze(

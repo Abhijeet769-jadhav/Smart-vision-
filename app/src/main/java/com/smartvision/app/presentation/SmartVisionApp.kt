@@ -35,6 +35,7 @@ import com.smartvision.app.presentation.navigation.NavigationScreen
 import com.smartvision.app.presentation.onboarding.FirstTimeSetupScreen
 import com.smartvision.app.presentation.onboarding.SplashScreen
 import com.smartvision.app.presentation.sensors.SensorMonitorScreen
+import com.smartvision.app.presentation.settings.AboutSmartVisionScreen
 import com.smartvision.app.presentation.settings.SettingsScreen
 import com.smartvision.app.presentation.theme.SmartVisionTheme
 import com.smartvision.app.presentation.voice.VoiceAssistantScreen
@@ -52,6 +53,7 @@ object SmartVisionRoute {
     const val SETTINGS = "settings"
     const val HARDWARE_LAB = "hardware_lab"
     const val DIAGNOSTICS = "diagnostics"
+    const val ABOUT = "about"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,7 +77,8 @@ fun SmartVisionApp(viewModel: SmartVisionViewModel = hiltViewModel()) {
         SmartVisionRoute.SENSOR_MONITOR,
         SmartVisionRoute.VOICE,
         SmartVisionRoute.HARDWARE_LAB,
-        SmartVisionRoute.DIAGNOSTICS
+        SmartVisionRoute.DIAGNOSTICS,
+        SmartVisionRoute.ABOUT
     )
 
     SmartVisionTheme(
@@ -96,6 +99,7 @@ fun SmartVisionApp(viewModel: SmartVisionViewModel = hiltViewModel()) {
                                     SmartVisionRoute.VOICE -> "Voice Command"
                                     SmartVisionRoute.HARDWARE_LAB -> "Hardware Testing Lab"
                                     SmartVisionRoute.DIAGNOSTICS -> "Developer Diagnostics"
+                                    SmartVisionRoute.ABOUT -> "About SmartVision"
                                     else -> "SmartVision"
                                 }
                             )
@@ -188,7 +192,8 @@ fun SmartVisionApp(viewModel: SmartVisionViewModel = hiltViewModel()) {
                     SettingsScreen(
                         viewModel = viewModel,
                         onOpenHardwareLab = { navController.navigate(SmartVisionRoute.HARDWARE_LAB) },
-                        onOpenDiagnostics = { navController.navigate(SmartVisionRoute.DIAGNOSTICS) }
+                        onOpenDiagnostics = { navController.navigate(SmartVisionRoute.DIAGNOSTICS) },
+                        onOpenAbout = { navController.navigate(SmartVisionRoute.ABOUT) }
                     )
                 }
                 composable(SmartVisionRoute.HARDWARE_LAB) {
@@ -196,6 +201,9 @@ fun SmartVisionApp(viewModel: SmartVisionViewModel = hiltViewModel()) {
                 }
                 composable(SmartVisionRoute.DIAGNOSTICS) {
                     DiagnosticsScreen(viewModel)
+                }
+                composable(SmartVisionRoute.ABOUT) {
+                    AboutSmartVisionScreen()
                 }
             }
         }

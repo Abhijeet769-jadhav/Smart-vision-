@@ -13,8 +13,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Sensors
@@ -41,7 +42,6 @@ import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.ConnectionStatusBadge
 import com.smartvision.app.presentation.components.LargeAccessibleActionCard
 import com.smartvision.app.presentation.components.SectionHeading
-import com.smartvision.app.presentation.components.SimulationBanner
 import com.smartvision.app.presentation.theme.SmartVisionColors
 
 @Composable
@@ -55,12 +55,15 @@ fun HomeScreen(
     onOpenDevices: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val sensorData by viewModel.sensorData.collectAsStateWithLifecycle()
     val cameraMetrics by viewModel.cameraMetrics.collectAsStateWithLifecycle()
     val audioStatus by viewModel.audioStatus.collectAsStateWithLifecycle()
     val isAssistanceActive by viewModel.isAssistanceActive.collectAsStateWithLifecycle()
     val latestHazard by viewModel.latestHazard.collectAsStateWithLifecycle()
+    val detectorDiag by viewModel.detectorDiagnostics.collectAsStateWithLifecycle()
+    val navState by viewModel.navigationState.collectAsStateWithLifecycle()
+
+    val glassesConnected = sensorData.connectionState.isOperational || cameraMetrics.connectionState.isOperational
 
     Column(
         modifier = Modifier
@@ -69,7 +72,6 @@ fun HomeScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -82,7 +84,7 @@ fun HomeScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Your intelligent walking assistant",
+                    text = "Empowering Independent Mobility Through Intelligent Vision",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -97,11 +99,20 @@ fun HomeScreen(
             }
         }
 
-        if (settings.hardwareMode.isSimulated) {
-            SimulationBanner("Mode: ${settings.hardwareMode.label} — Sensor readings are SIMULATED")
+        if (!glassesConnected) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SmartVisionColors.Warning.copy(alpha = 0.14f))
+            ) {
+                Text(
+                    text = "SmartVision glasses are not connected. Connect your device to start environmental assistance.",
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
-        // Device connectivity summary card
+        // System Status Summary (real hardware/subsystem state only)
         Card(
             modifier = Modifier.fillMaxWidth(),
             onClick = onOpenDevices,
@@ -111,18 +122,35 @@ fun HomeScreen(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SectionHeading("DEVICE CONNECTIVITY")
-                StatusRow("Smart Glasses", sensorData.connectionState)
-                StatusRow(
-                    "Bluetooth Earbuds",
-                    if (audioStatus.bluetoothConnected) ConnectionState.LIVE else ConnectionState.DISCONNECTED,
-                    overrideLabel = if (audioStatus.bluetoothConnected) {
-                        audioStatus.deviceName ?: "Connected"
-                    } else {
-                        "Not Connected"
+                SectionHeading("SYSTEM STATUS")
+                StatusRow("SmartVision Glasses", sensorData.connectionState)
+                StatusRow("Camera", cameraMetrics.connectionState)
+                StatusTextRow(
+                    "Distance Sensor (VL53L5CX)",
+                    when {
+                        sensorData.tof != null -> "Active (${sensorData.tof?.distancesMm?.size ?: 64} zones)"
+                        sensorData.connectionState.isOperational -> "Sensor unavailable"
+                        else -> "Not connected"
                     }
                 )
-                StatusRow("Camera", cameraMetrics.connectionState)
+                StatusTextRow(
+                    "Motion Sensor (LSM6DS0)",
+                    when {
+                        sensorData.imu != null -> "Active"
+                        sensorData.connectionState.isOperational -> "Sensor unavailable"
+                        else -> "Not connected"
+                    }
+                )
+                StatusTextRow("Local AI Model", detectorDiag.status.label)
+                StatusTextRow(
+                    "Bluetooth Earbuds",
+                    if (audioStatus.bluetoothConnected) audioStatus.deviceName ?: "Connected" else "Not connected"
+                )
+                StatusTextRow("Assistance", if (isAssistanceActive) "Active" else "Inactive")
+                StatusTextRow("Navigation", navState.status.label)
+                sensorData.telemetry?.batteryPercent?.let { pct ->
+                    StatusTextRow("Battery", "$pct%")
+                }
             }
         }
 
@@ -141,11 +169,21 @@ fun HomeScreen(
             }
         }
 
-        // Primary Actions
+        if (!glassesConnected) {
+            LargeAccessibleActionCard(
+                title = "CONNECT GLASSES",
+                subtitle = "Scan and connect manually in Devices",
+                icon = Icons.Default.Bluetooth,
+                containerColor = MaterialTheme.colorScheme.secondary,
+                contentColor = MaterialTheme.colorScheme.onSecondary,
+                onClick = onOpenDevices
+            )
+        }
+
         LargeAccessibleActionCard(
-            title = if (isAssistanceActive) "STOP WALKING ASSISTANCE" else "START WALKING ASSISTANCE",
-            subtitle = if (isAssistanceActive) "Tap to stop or open active assistance view" else "Object and obstacle monitoring",
-            icon = if (isAssistanceActive) Icons.Default.Stop else Icons.Default.DirectionsWalk,
+            title = if (isAssistanceActive) "STOP ASSISTANCE" else "START ASSISTANCE",
+            subtitle = if (isAssistanceActive) "Tap to stop or inspect live status" else "Object, distance, and motion awareness",
+            icon = if (isAssistanceActive) Icons.Default.Stop else Icons.AutoMirrored.Filled.DirectionsWalk,
             containerColor = if (isAssistanceActive) SmartVisionColors.Critical else MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
             onClick = {
@@ -157,8 +195,8 @@ fun HomeScreen(
         )
 
         LargeAccessibleActionCard(
-            title = "NAVIGATE TO DESTINATION",
-            subtitle = "Speak or enter destination",
+            title = "START NAVIGATION",
+            subtitle = "Pedestrian GPS turn-by-turn guidance",
             icon = Icons.Default.Navigation,
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -174,7 +212,6 @@ fun HomeScreen(
             onClick = onOpenVoice
         )
 
-        // Secondary diagnostic shortcuts
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -206,25 +243,33 @@ fun HomeScreen(
 }
 
 @Composable
-private fun StatusRow(
-    label: String,
-    state: ConnectionState,
-    overrideLabel: String? = null
-) {
+private fun StatusRow(label: String, state: ConnectionState) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .semantics(mergeDescendants = true) {
-                contentDescription = "$label: ${overrideLabel ?: state.displayName}"
+                contentDescription = "$label: ${state.displayName}"
             },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-        if (overrideLabel != null && state == ConnectionState.DISCONNECTED) {
-            Text(overrideLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            ConnectionStatusBadge(state)
-        }
+        ConnectionStatusBadge(state)
+    }
+}
+
+@Composable
+private fun StatusTextRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$label: $value"
+            },
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

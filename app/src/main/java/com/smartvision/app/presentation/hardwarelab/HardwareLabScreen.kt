@@ -47,7 +47,6 @@ import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.ConnectionStatusBadge
 import com.smartvision.app.presentation.components.SectionHeading
 import com.smartvision.app.presentation.components.SerialPlotterCanvas
-import com.smartvision.app.presentation.components.SimulationBanner
 import com.smartvision.app.presentation.components.TofHeatmapGrid
 import com.smartvision.app.presentation.theme.SmartVisionColors
 
@@ -73,6 +72,7 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
     val lastExportPath by viewModel.lastExportPath.collectAsStateWithLifecycle()
 
     var selectedZone by remember { mutableStateOf<Int?>(null) }
+    var showMetres by remember { mutableStateOf(false) }
     var knownDistanceInput by remember { mutableStateOf("100") }
     var commandInput by remember { mutableStateOf("PING") }
 
@@ -84,10 +84,6 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SectionHeading("Hardware Testing Lab")
-
-        if (settings.hardwareMode.isSimulated) {
-            SimulationBanner("Developer Lab running in ${settings.hardwareMode.label}. Results carry SIMULATED tags.")
-        }
 
         if (isAssistanceActive) {
             Card(colors = CardDefaults.cardColors(containerColor = SmartVisionColors.Warning.copy(alpha = 0.16f))) {
@@ -104,6 +100,7 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("XIAO ESP32-S3 Sense", fontWeight = FontWeight.Bold)
+                Text("Mode: ${settings.hardwareMode.label}", style = MaterialTheme.typography.bodySmall)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("BLE: ")
@@ -161,7 +158,7 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(10.dp)) {
                     Text(
-                        "${res.componentName}: ${res.status.label}${if (res.isSimulated) " [SIMULATED]" else ""}",
+                        "${res.componentName}: ${res.status.label}",
                         fontWeight = FontWeight.Bold
                     )
                     Text(res.details, style = MaterialTheme.typography.bodySmall)
@@ -191,13 +188,37 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
         }
 
         // LIVE 8x8 DISTANCE HEATMAP
-        SectionHeading("LIVE DISTANCE HEATMAP (VL53L5CX)")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionHeading("LIVE DISTANCE HEATMAP (VL53L5CX)")
+            OutlinedButton(onClick = { showMetres = !showMetres }) {
+                Text(if (showMetres) "Unit: m" else "Unit: mm")
+            }
+        }
         TofHeatmapGrid(
             frame = sensorFrame.tof,
-            showCentimetres = true,
+            showMetres = showMetres,
             selectedZoneIndex = selectedZone,
             onZoneSelected = { selectedZone = it }
         )
+        selectedZone?.let { idx ->
+            val tof = sensorFrame.tof
+            if (tof != null && idx in 0 until 64) {
+                val mm = tof.distancesMm[idx]
+                val valid = tof.isZoneValid(idx)
+                Text(
+                    text = if (valid) {
+                        "Zone $idx: $mm mm (${"%.2f".format(mm / 1000f)} m) | Validity=${tof.validityFlags.getOrNull(idx) ?: 0}"
+                    } else {
+                        "Zone $idx: Invalid reading (validity=${tof.validityFlags.getOrNull(idx) ?: 0})"
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
 
         // LIVE SENSOR PLOTTER
         SectionHeading("LIVE SENSOR PLOTTER")
@@ -231,6 +252,12 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                 modifier = Modifier.weight(1f)
             ) {
                 Text("${plotWindow}s Window")
+            }
+            OutlinedButton(
+                onClick = { viewModel.exportPlotCsv() },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Export CSV")
             }
         }
 
@@ -279,7 +306,6 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                     Text("No diagnostic serial messages yet.", color = Color(0xFF94A3B8), fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 } else {
                     filtered.takeLast(80).forEach { log ->
-                        val sim = if (log.isSimulated) "[SIM] " else ""
                         val color = when (log.severity) {
                             LogSeverity.ERROR -> Color(0xFFF87171)
                             LogSeverity.WARN -> Color(0xFFFBBF24)
@@ -287,7 +313,7 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                             else -> Color(0xFFE2E8F0)
                         }
                         Text(
-                            text = "[${log.timestampText}] ${log.severity.tag}: $sim${log.message}",
+                            text = "[${log.timestampText}] ${log.severity.tag}: ${log.message}",
                             color = color,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp
@@ -347,8 +373,8 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
             OutlinedButton(onClick = { viewModel.clearSerialLogs() }, modifier = Modifier.weight(1f)) {
                 Text("Clear")
             }
-            OutlinedButton(onClick = { viewModel.exportDiagnosticReport(ReportExportFormat.TXT) }, modifier = Modifier.weight(1f)) {
-                Text("Export TXT")
+            OutlinedButton(onClick = { viewModel.exportSerialLogsTxt() }, modifier = Modifier.weight(1f)) {
+                Text("Export Logs")
             }
         }
 
@@ -375,7 +401,7 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                             else -> SmartVisionColors.Warning
                         }
                         Text(
-                            text = "${res.componentName}: ${res.status.label}${if (res.isSimulated) " [SIMULATED]" else ""}",
+                            text = "${res.componentName}: ${res.status.label}",
                             color = color,
                             fontWeight = FontWeight.Bold
                         )

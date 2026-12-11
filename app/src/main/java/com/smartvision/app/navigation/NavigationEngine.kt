@@ -3,6 +3,7 @@ package com.smartvision.app.navigation
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.smartvision.app.core.permissions.PermissionHelper
 import com.smartvision.app.data.database.RecentDestinationDao
 import com.smartvision.app.data.database.RecentDestinationEntity
 import com.smartvision.app.domain.models.AudioPriority
@@ -10,9 +11,8 @@ import com.smartvision.app.domain.models.DestinationCandidate
 import com.smartvision.app.domain.models.GeoPoint
 import com.smartvision.app.domain.models.NavigationState
 import com.smartvision.app.domain.models.NavigationStatus
-import com.smartvision.app.domain.repositories.NavigationRouteProvider
+import com.smartvision.app.domain.models.WalkingRoute
 import com.smartvision.app.guidance.AlertManager
-import com.smartvision.app.simulation.MockNavigationProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,15 +26,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Coordinates destination search, explicit destination confirmation, pedestrian route
- * calculation, live progress tracking, off-route rerouting, and P2 voice instructions.
+ * Coordinates real destination search, explicit confirmation, pedestrian route
+ * calculation via OpenRouteService, live GPS progress tracking, and rerouting.
+ * Never generates fake routes or sample destinations when API keys, GPS, or internet are unavailable.
  */
 @Singleton
 class NavigationEngine @Inject constructor(
     @ApplicationContext private val context: Context,
     private val locationManager: LocationManager,
     private val orsClient: OpenRouteServiceClient,
-    private val mockNavigationProvider: MockNavigationProvider,
     private val recentDestinationDao: RecentDestinationDao,
     private val alertManager: AlertManager
 ) {
@@ -81,35 +81,33 @@ class NavigationEngine @Inject constructor(
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    private fun activeProvider(): NavigationRouteProvider {
-        return if (orsClient.hasApiKey() && isInternetAvailable()) {
-            orsClient
-        } else {
-            mockNavigationProvider
-        }
-    }
+    fun hasRoutingConfiguration(): Boolean = orsClient.hasApiKey()
 
     suspend fun searchDestinations(query: String): List<DestinationCandidate> {
         if (query.isBlank()) return emptyList()
-        _state.value = _state.value.copy(status = NavigationStatus.SEARCHING, errorMessage = null)
-        val near = _state.value.currentLocation?.point
-        val provider = activeProvider()
-
-        val result = provider.searchDestinations(query, near).recoverCatching {
-            // If real ORS fails (e.g. quota or network drop), fall back ONLY to explicitly labeled demo
-            mockNavigationProvider.searchDestinations(query, near).getOrThrow()
+        if (!orsClient.hasApiKey()) {
+            val msg = "Routing API credentials (ORS_API_KEY) not configured in local.properties."
+            _state.value = _state.value.copy(status = NavigationStatus.ERROR, errorMessage = msg)
+            alertManager.emitAlert("nav_no_key", msg, AudioPriority.P4_STATUS)
+            return emptyList()
+        }
+        if (!isInternetAvailable()) {
+            val msg = "Internet unavailable for destination search."
+            _state.value = _state.value.copy(status = NavigationStatus.ERROR, errorMessage = msg, internetAvailable = false)
+            alertManager.emitAlert("nav_offline", msg, AudioPriority.P4_STATUS)
+            return emptyList()
         }
 
-        return result.fold(
+        _state.value = _state.value.copy(status = NavigationStatus.SEARCHING, errorMessage = null)
+        val near = _state.value.currentLocation?.point
+
+        return orsClient.searchDestinations(query, near).fold(
             onSuccess = { list ->
                 _searchResults.value = list
                 val top = list.firstOrNull()
                 if (top != null) {
                     _pendingConfirmation.value = top
-                    _state.value = _state.value.copy(
-                        status = NavigationStatus.AWAITING_CONFIRMATION,
-                        isDemoMode = top.isDemo
-                    )
+                    _state.value = _state.value.copy(status = NavigationStatus.AWAITING_CONFIRMATION)
                 } else {
                     _state.value = _state.value.copy(
                         status = NavigationStatus.IDLE,
@@ -130,10 +128,7 @@ class NavigationEngine @Inject constructor(
 
     fun selectCandidateForConfirmation(candidate: DestinationCandidate) {
         _pendingConfirmation.value = candidate
-        _state.value = _state.value.copy(
-            status = NavigationStatus.AWAITING_CONFIRMATION,
-            isDemoMode = candidate.isDemo
-        )
+        _state.value = _state.value.copy(status = NavigationStatus.AWAITING_CONFIRMATION)
     }
 
     fun cancelPendingConfirmation() {
@@ -146,24 +141,31 @@ class NavigationEngine @Inject constructor(
     suspend fun confirmAndStartRoute(candidate: DestinationCandidate? = _pendingConfirmation.value): Boolean {
         val target = candidate ?: return false
         _pendingConfirmation.value = null
-        locationManager.startUpdates()
 
+        if (!PermissionHelper.checkStatus(context).locationGranted) {
+            val msg = "Location permission required for GPS navigation."
+            _state.value = _state.value.copy(status = NavigationStatus.ERROR, errorMessage = msg)
+            alertManager.emitAlert("nav_perm", msg, AudioPriority.P4_STATUS)
+            return false
+        }
+        if (!orsClient.hasApiKey()) {
+            val msg = "Routing API credentials (ORS_API_KEY) not configured."
+            _state.value = _state.value.copy(status = NavigationStatus.ERROR, errorMessage = msg)
+            return false
+        }
+        if (!isInternetAvailable()) {
+            val msg = "Internet unavailable to calculate pedestrian walking route."
+            _state.value = _state.value.copy(status = NavigationStatus.ERROR, errorMessage = msg, internetAvailable = false)
+            alertManager.emitAlert("nav_offline", msg, AudioPriority.P4_STATUS)
+            return false
+        }
+
+        locationManager.startUpdates()
         val origin = _state.value.currentLocation?.point ?: run {
-            if (target.isDemo || !orsClient.hasApiKey()) {
-                locationManager.setSimulatedTestLocation(MockNavigationProvider.DEFAULT_DEMO_ORIGIN)
-                MockNavigationProvider.DEFAULT_DEMO_ORIGIN
-            } else {
-                _state.value = _state.value.copy(
-                    status = NavigationStatus.ERROR,
-                    errorMessage = "Waiting for GPS location fix."
-                )
-                alertManager.emitAlert(
-                    dedupKey = "nav_no_gps",
-                    message = "GPS location unavailable. Waiting for signal.",
-                    priority = AudioPriority.P4_STATUS
-                )
-                return false
-            }
+            val msg = "GPS location unavailable. Waiting for satellite fix."
+            _state.value = _state.value.copy(status = NavigationStatus.ERROR, errorMessage = msg)
+            alertManager.emitAlert("nav_no_gps", msg, AudioPriority.P4_STATUS)
+            return false
         }
 
         _state.value = _state.value.copy(
@@ -171,9 +173,7 @@ class NavigationEngine @Inject constructor(
             errorMessage = null
         )
 
-        val provider = if (target.isDemo) mockNavigationProvider else activeProvider()
-        val routeRes = provider.buildWalkingRoute(origin, target.location, target.name)
-        return routeRes.fold(
+        return orsClient.buildWalkingRoute(origin, target.location, target.name).fold(
             onSuccess = { route ->
                 offRouteStrikes = 0
                 recentDestinationDao.upsert(
@@ -195,13 +195,11 @@ class NavigationEngine @Inject constructor(
                     remainingEtaSeconds = route.estimatedDurationSeconds,
                     nextInstruction = firstInstr,
                     offRouteDistanceMeters = 0.0,
-                    isDemoMode = route.isSimulatedDemo,
                     errorMessage = null
                 )
-                val prefix = if (route.isSimulatedDemo) "Demo walking route started. " else "Walking route started. "
                 alertManager.emitAlert(
                     dedupKey = "nav_start",
-                    message = "$prefix$firstInstr",
+                    message = "Walking route started. $firstInstr",
                     priority = AudioPriority.P2_NAVIGATION
                 )
                 true
@@ -255,7 +253,7 @@ class NavigationEngine @Inject constructor(
         )
     }
 
-    private suspend fun handleLocationUpdate(point: GeoPoint, route: com.smartvision.app.domain.models.WalkingRoute) {
+    private suspend fun handleLocationUpdate(point: GeoPoint, route: WalkingRoute) {
         val update = RouteProgressTracker.evaluateProgress(point, route, _state.value.currentStepIndex)
         if (update.arrived) {
             _state.value = _state.value.copy(
@@ -302,16 +300,20 @@ class NavigationEngine @Inject constructor(
         }
     }
 
-    private suspend fun rerouteFrom(origin: GeoPoint, oldRoute: com.smartvision.app.domain.models.WalkingRoute) {
+    private suspend fun rerouteFrom(origin: GeoPoint, oldRoute: WalkingRoute) {
+        if (!isInternetAvailable() || !orsClient.hasApiKey()) {
+            _state.value = _state.value.copy(
+                errorMessage = "Off route, but internet/routing unavailable to recalculate."
+            )
+            return
+        }
         _state.value = _state.value.copy(status = NavigationStatus.REROUTING)
         alertManager.emitAlert(
             dedupKey = "nav_reroute",
             message = "Off route. Recalculating walking route.",
             priority = AudioPriority.P2_NAVIGATION
         )
-        val provider = if (oldRoute.isSimulatedDemo) mockNavigationProvider else activeProvider()
-        val res = provider.buildWalkingRoute(origin, oldRoute.destinationPoint, oldRoute.destinationName)
-        res.fold(
+        orsClient.buildWalkingRoute(origin, oldRoute.destinationPoint, oldRoute.destinationName).fold(
             onSuccess = { newRoute ->
                 val instr = newRoute.steps.firstOrNull()?.instruction ?: "Continue on updated route."
                 _state.value = _state.value.copy(

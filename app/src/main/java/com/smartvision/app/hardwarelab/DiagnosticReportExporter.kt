@@ -46,19 +46,25 @@ class DiagnosticReportExporter @Inject constructor(
         return file
     }
 
+    fun writeTextFile(prefix: String, extension: String, content: String): File {
+        val dir = File(context.filesDir, "diagnostic_reports").apply { mkdirs() }
+        val file = File(dir, "${prefix}_${System.currentTimeMillis()}.$extension")
+        file.writeText(content)
+        return file
+    }
+
     private fun formatTxt(report: HardwareSelfTestReport, logs: List<SerialLogEntry>): String = buildString {
         appendLine("SMARTVISION V1.0 DIAGNOSTIC REPORT")
         appendLine("Generated: ${report.generatedAtIso}")
         appendLine("Mode: ${report.testModeLabel}")
-        appendLine("Firmware: ${report.firmwareVersion ?: "Unavailable"}")
+        appendLine("Firmware: ${report.firmwareVersion ?: "Unsupported by firmware"}")
         appendLine("Packet Rate: ${"%.1f".format(report.packetRateHz)} Hz | Loss: ${"%.1f".format(report.packetLossPercent)}%")
         appendLine("Camera: ${report.cameraResolution} @ ${"%.1f".format(report.cameraFps)} FPS")
         appendLine()
         appendLine("=== COMPONENT RESULTS ===")
         report.results.forEach { res ->
-            val simTag = if (res.isSimulated) " [SIMULATED]" else ""
             val lat = res.measuredLatencyMs?.let { " (${it} ms)" } ?: ""
-            appendLine("- ${res.componentName}: ${res.status.label}$simTag$lat -> ${res.details}")
+            appendLine("- ${res.componentName}: ${res.status.label}$lat -> ${res.details}")
         }
         appendLine()
         appendLine("=== KNOWN LIMITATIONS ===")
@@ -67,18 +73,17 @@ class DiagnosticReportExporter @Inject constructor(
             appendLine()
             appendLine("=== RECENT SERIAL LOGS (${logs.size}) ===")
             logs.takeLast(40).forEach { log ->
-                val sim = if (log.isSimulated) "[SIM] " else ""
-                appendLine("[${log.timestampText}] ${log.severity.tag}: $sim${log.message}")
+                appendLine("[${log.timestampText}] ${log.severity.tag}: ${log.message}")
             }
         }
     }
 
     private fun formatCsv(report: HardwareSelfTestReport): String = buildString {
-        appendLine("generated_at,mode,component,status,simulated,latency_ms,details")
+        appendLine("generated_at,mode,component,status,latency_ms,details")
         report.results.forEach { res ->
             val escapedDetails = res.details.replace("\"", "\"\"")
             appendLine(
-                "\"${report.generatedAtIso}\",\"${report.testModeLabel}\",\"${res.componentName}\",\"${res.status.label}\",${res.isSimulated},${res.measuredLatencyMs ?: ""},\"$escapedDetails\""
+                "\"${report.generatedAtIso}\",\"${report.testModeLabel}\",\"${res.componentName}\",\"${res.status.label}\",${res.measuredLatencyMs ?: ""},\"$escapedDetails\""
             )
         }
     }
@@ -99,7 +104,6 @@ class DiagnosticReportExporter @Inject constructor(
                 JSONObject().apply {
                     put("component", res.componentName)
                     put("status", res.status.label)
-                    put("simulated", res.isSimulated)
                     put("latency_ms", res.measuredLatencyMs ?: JSONObject.NULL)
                     put("details", res.details)
                 }
@@ -117,7 +121,6 @@ class DiagnosticReportExporter @Inject constructor(
                 JSONObject().apply {
                     put("time", log.timestampText)
                     put("severity", log.severity.tag)
-                    put("simulated", log.isSimulated)
                     put("message", log.message)
                 }
             )

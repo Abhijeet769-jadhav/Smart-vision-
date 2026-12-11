@@ -4,9 +4,9 @@ import android.os.SystemClock
 import com.smartvision.app.connectivity.HardwareConnectionManager
 import com.smartvision.app.connectivity.TofProcessor
 import com.smartvision.app.core.config.AppSettings
+import com.smartvision.app.core.config.OperatingHardwareMode
 import com.smartvision.app.domain.models.AiModelStatus
 import com.smartvision.app.domain.models.ConnectionState
-import com.smartvision.app.domain.models.DataProvenance
 import com.smartvision.app.domain.models.DetectionResult
 import com.smartvision.app.domain.models.SensorFusionSnapshot
 import com.smartvision.app.domain.models.TofRegionSummary
@@ -77,6 +77,7 @@ class SensorFusionEngine @Inject constructor(
                     imuSample = sensorFrame.imu,
                     thresholdsCm = latestSettings.distanceThresholdsCm,
                     cameraProvenance = hardwareConnectionManager.cameraMetrics.value.provenance,
+                    verbosity = latestSettings.warningVerbosity,
                     nowElapsedMs = now
                 )
 
@@ -117,6 +118,7 @@ class SensorFusionEngine @Inject constructor(
                     imuSample = hardwareConnectionManager.sensorData.value.imu,
                     thresholdsCm = latestSettings.distanceThresholdsCm,
                     cameraProvenance = frame.provenance,
+                    verbosity = latestSettings.warningVerbosity,
                     nowElapsedMs = now
                 )
                 latestDetections = associated
@@ -152,23 +154,25 @@ class SensorFusionEngine @Inject constructor(
         modelStatus: AiModelStatus
     ): List<String> {
         val reasons = mutableListOf<String>()
+        val mode = hardwareConnectionManager.currentMode.value
         val sensorState = hardwareConnectionManager.sensorData.value.connectionState
         val camState = hardwareConnectionManager.cameraMetrics.value.connectionState
 
-        if (hardwareConnectionManager.currentMode.value.isSimulated) {
-            reasons.add("SIMULATED DATA ACTIVE (${hardwareConnectionManager.currentMode.value.label})")
-        }
-        when (sensorState) {
-            ConnectionState.DISCONNECTED, ConnectionState.ERROR ->
-                reasons.add("Distance/IMU sensors disconnected")
-            ConnectionState.STALE ->
-                reasons.add("Distance/IMU sensor data is stale")
-            else -> if (tofSummary != null && !tofSummary.isFresh) {
-                reasons.add("ToF measurement freshness expired")
+        if (mode == OperatingHardwareMode.PHONE_CAMERA_ONLY) {
+            reasons.add("Phone CameraX mode: external ToF/IMU hardware unavailable")
+        } else {
+            when (sensorState) {
+                ConnectionState.DISCONNECTED, ConnectionState.ERROR ->
+                    reasons.add("Distance/IMU sensors not connected")
+                ConnectionState.STALE ->
+                    reasons.add("Distance/IMU sensor data is stale")
+                else -> if (tofSummary != null && !tofSummary.isFresh) {
+                    reasons.add("ToF measurement freshness expired")
+                }
             }
         }
         if (camState == ConnectionState.DISCONNECTED || camState == ConnectionState.ERROR) {
-            reasons.add("Camera stream inactive")
+            reasons.add("Camera stream disconnected")
         }
         if (modelStatus == AiModelStatus.MODEL_MISSING) {
             reasons.add("Local AI model missing (yolov8n.tflite) — ToF proximity only")

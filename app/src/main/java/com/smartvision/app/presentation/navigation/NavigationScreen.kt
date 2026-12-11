@@ -48,7 +48,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartvision.app.BuildConfig
 import com.smartvision.app.domain.models.GeoPoint
@@ -63,12 +63,15 @@ import com.smartvision.app.domain.models.NavigationStatus
 import com.smartvision.app.domain.models.WalkingRoute
 import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.SectionHeading
-import com.smartvision.app.presentation.components.SimulationBanner
 import com.smartvision.app.presentation.theme.SmartVisionColors
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapView
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
 import kotlin.math.roundToInt
 
 @Composable
@@ -97,13 +100,17 @@ fun NavigationScreen(
     ) {
         SectionHeading("Pedestrian GPS Navigation")
 
-        if (navState.isDemoMode || BuildConfig.ORS_API_KEY.isBlank()) {
-            SimulationBanner(
-                "DEMO NAVIGATION MODE: ${if (BuildConfig.ORS_API_KEY.isBlank()) "ORS_API_KEY not configured" else "Offline"}. Simulated routes are not real-world directions."
-            )
+        if (BuildConfig.ORS_API_KEY.isBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = SmartVisionColors.Warning.copy(alpha = 0.14f))) {
+                Text(
+                    "Routing API credentials (ORS_API_KEY) not configured in local.properties. Destination search and live routing are unavailable.",
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
-        // GPS location & accuracy card
         Card(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
@@ -118,12 +125,12 @@ fun NavigationScreen(
                         text = if (loc != null) {
                             "GPS: ${"%.5f".format(loc.point.latitude)}, ${"%.5f".format(loc.point.longitude)}"
                         } else {
-                            "GPS: Acquiring location..."
+                            "GPS: Waiting for location fix..."
                         },
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Accuracy: ${loc?.accuracyMeters?.roundToInt()?.let { "${it} m" } ?: "--"} | Internet: ${if (navState.internetAvailable) "Online" else "Offline"}",
+                        text = "Accuracy: ${loc?.accuracyMeters?.roundToInt()?.let { "$it m" } ?: "Unavailable"} | Internet: ${if (navState.internetAvailable) "Online" else "Unavailable"}",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -138,7 +145,6 @@ fun NavigationScreen(
             }
         }
 
-        // Destination search input + Voice button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -165,7 +171,6 @@ fun NavigationScreen(
             }
         }
 
-        // Pending Destination Confirmation Card
         pendingConfirm?.let { candidate ->
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
@@ -196,7 +201,6 @@ fun NavigationScreen(
             }
         }
 
-        // Search results
         if (results.isNotEmpty() && pendingConfirm == null && navState.status != NavigationStatus.NAVIGATING) {
             SectionHeading("Destination Results")
             results.forEach { item ->
@@ -212,14 +216,12 @@ fun NavigationScreen(
             }
         }
 
-        // Map Visualization (MapLibre when configured + online, otherwise crisp vector fallback)
         RouteMapPanel(
             route = navState.activeRoute,
             currentPoint = navState.currentLocation?.point,
             internetAvailable = navState.internetAvailable
         )
 
-        // Active Navigation Card
         if (navState.status == NavigationStatus.NAVIGATING || navState.status == NavigationStatus.REROUTING || navState.status == NavigationStatus.ARRIVED) {
             val route = navState.activeRoute
             Card(
@@ -262,7 +264,6 @@ fun NavigationScreen(
                 }
             }
 
-            // Combined mode toggle
             OutlinedButton(
                 onClick = { viewModel.toggleWalkingAssistance() },
                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
@@ -274,12 +275,11 @@ fun NavigationScreen(
             }
         }
 
-        // Recent destinations
         if (recentDestinations.isNotEmpty() && navState.status == NavigationStatus.IDLE) {
             SectionHeading("Recent Destinations")
             recentDestinations.take(4).forEach { rec ->
                 Card(
-                    onClick = { viewModel.searchDestination(rec.name.replace(" (DEMO)", "")) },
+                    onClick = { viewModel.searchDestination(rec.name) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
@@ -304,7 +304,7 @@ private fun RouteMapPanel(
 ) {
     val styleUrl = BuildConfig.MAPLIBRE_STYLE_URL
     if (styleUrl.isNotBlank() && internetAvailable) {
-        MapLibreContainer(styleUrl = styleUrl, center = currentPoint ?: route?.destinationPoint)
+        MapLibreContainer(styleUrl = styleUrl, route = route, center = currentPoint ?: route?.destinationPoint)
     } else {
         Box(
             modifier = Modifier
@@ -346,14 +346,14 @@ private fun RouteMapPanel(
             Column(modifier = Modifier.align(Alignment.TopStart)) {
                 Text(
                     text = if (route != null) "${route.providerName} (${route.polyline.size} pts)"
-                    else "Route Map Preview (OpenStreetMap / MapLibre)",
+                    else "Route Map (MapLibre / OpenStreetMap)",
                     color = Color.White,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (styleUrl.isBlank()) "Vector fallback active (set MAPLIBRE_STYLE_URL in local.properties for tiles)"
-                    else "Offline vector preview",
+                    text = if (styleUrl.isBlank()) "Configure MAPLIBRE_STYLE_URL in local.properties for map tiles"
+                    else "Internet unavailable for map tiles",
                     color = Color(0xFF94A3B8),
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -363,7 +363,7 @@ private fun RouteMapPanel(
 }
 
 @Composable
-private fun MapLibreContainer(styleUrl: String, center: GeoPoint?) {
+private fun MapLibreContainer(styleUrl: String, route: WalkingRoute?, center: GeoPoint?) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapView = remember {
@@ -390,16 +390,36 @@ private fun MapLibreContainer(styleUrl: String, center: GeoPoint?) {
     }
 
     AndroidView(
-        factory = {
-            mapView.apply {
-                getMapAsync { map ->
-                    map.setStyle(styleUrl)
-                    center?.let {
-                        map.cameraPosition = CameraPosition.Builder()
-                            .target(LatLng(it.latitude, it.longitude))
-                            .zoom(16.0)
-                            .build()
+        factory = { mapView },
+        update = { mv ->
+            mv.getMapAsync { map ->
+                map.setStyle(styleUrl) { style ->
+                    if (route != null && route.polyline.size >= 2) {
+                        val coordsJson = route.polyline.joinToString(",") { "[${it.longitude},${it.latitude}]" }
+                        val geoJson = """{"type":"Feature","geometry":{"type":"LineString","coordinates":[$coordsJson]}}"""
+                        val srcId = "smartvision-route-source"
+                        val layerId = "smartvision-route-layer"
+                        val existing = style.getSourceAs<GeoJsonSource>(srcId)
+                        if (existing != null) {
+                            existing.setGeoJson(geoJson)
+                        } else {
+                            style.addSource(GeoJsonSource(srcId, geoJson))
+                            style.addLayer(
+                                LineLayer(layerId, srcId).withProperties(
+                                    PropertyFactory.lineColor("#2563EB"),
+                                    PropertyFactory.lineWidth(5f),
+                                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                                    PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+                                )
+                            )
+                        }
                     }
+                }
+                center?.let {
+                    map.cameraPosition = CameraPosition.Builder()
+                        .target(LatLng(it.latitude, it.longitude))
+                        .zoom(16.0)
+                        .build()
                 }
             }
         },

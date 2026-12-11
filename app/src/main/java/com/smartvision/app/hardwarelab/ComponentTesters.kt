@@ -10,7 +10,6 @@ import com.smartvision.app.core.network.LocalNetworkGuard
 import com.smartvision.app.domain.models.ComponentTestResult
 import com.smartvision.app.domain.models.ComponentTestStatus
 import com.smartvision.app.domain.models.ConnectionState
-import com.smartvision.app.domain.models.DataProvenance
 import com.smartvision.app.domain.models.DiagnosticCommand
 import com.smartvision.app.domain.models.ImuSample
 import com.smartvision.app.navigation.NavigationEngine
@@ -27,27 +26,24 @@ class BoardTester @Inject constructor(
 ) {
     suspend fun runBoardTest(): ComponentTestResult {
         val frame = hardwareConnectionManager.sensorData.value
-        val isSim = hardwareConnectionManager.currentMode.value.isSimulated
         if (frame.connectionState == ConnectionState.DISCONNECTED || frame.connectionState == ConnectionState.ERROR) {
             return ComponentTestResult(
                 componentName = "XIAO ESP32-S3 Sense",
                 status = ComponentTestStatus.NOT_CONNECTED,
-                isSimulated = isSim,
-                details = "Board is ${frame.connectionState.displayName}. Connect glasses or enable simulation."
+                details = "Board is ${frame.connectionState.displayName}. Connect glasses in Devices."
             )
         }
         val t0 = SystemClock.elapsedRealtime()
         val ping = commandManager.execute(DiagnosticCommand.PING)
         val rtt = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(ping.latencyMs)
         val ver = commandManager.execute(DiagnosticCommand.GET_VERSION)
-        val fw = frame.telemetry?.firmwareVersion ?: "Unknown"
+        val fw = frame.telemetry?.firmwareVersion ?: "Unsupported by firmware"
         val pass = ping.status == "OK"
         return ComponentTestResult(
             componentName = "XIAO ESP32-S3 Sense",
             status = if (pass) ComponentTestStatus.PASS else ComponentTestStatus.FAIL,
-            isSimulated = isSim || ping.isSimulated,
             details = if (pass) {
-                "FW=$fw, PING RTT=${rtt}ms, Version=${ver.payloadJson.take(64)}"
+                "FW=$fw, PING RTT=${rtt}ms, Resp=${ver.payloadJson.take(64)}"
             } else {
                 "PING failed (${ping.status})"
             },
@@ -63,23 +59,20 @@ class BluetoothTester @Inject constructor(
 ) {
     suspend fun runBleTest(): ComponentTestResult {
         val frame = hardwareConnectionManager.sensorData.value
-        val isSim = hardwareConnectionManager.currentMode.value.isSimulated
         if (frame.connectionState == ConnectionState.DISCONNECTED) {
             return ComponentTestResult(
                 componentName = "BLE Connectivity",
                 status = ComponentTestStatus.NOT_CONNECTED,
-                isSimulated = isSim,
-                details = "BLE not connected."
+                details = "BLE device not connected."
             )
         }
         val ping = commandManager.execute(DiagnosticCommand.PING)
-        val rssi = frame.rssiDbm?.let { "$it dBm" } ?: "N/A"
-        val mtu = frame.negotiatedMtu?.toString() ?: "N/A"
+        val rssi = frame.rssiDbm?.let { "$it dBm" } ?: "Measurement unavailable"
+        val mtu = frame.negotiatedMtu?.toString() ?: "Measurement unavailable"
         val ok = frame.connectionState.isOperational && ping.status == "OK"
         return ComponentTestResult(
             componentName = "BLE Connectivity",
             status = if (ok) ComponentTestStatus.PASS else ComponentTestStatus.FAIL,
-            isSimulated = isSim,
             details = "State=${frame.connectionState.displayName}, RSSI=$rssi, MTU=$mtu, Rate=${"%.1f".format(frame.packetRateHz)} Hz, Loss=${"%.1f".format(frame.estimatedPacketLossPercent)}%",
             measuredLatencyMs = ping.latencyMs
         )
@@ -93,8 +86,6 @@ class WifiTester @Inject constructor(
 ) {
     fun runWifiTest(streamUrl: String): ComponentTestResult {
         val camMetrics = hardwareConnectionManager.cameraMetrics.value
-        val isSim = camMetrics.provenance == DataProvenance.SIMULATED ||
-            hardwareConnectionManager.currentMode.value.isSimulated
         val host = runCatching { java.net.URI(streamUrl).host.orEmpty() }.getOrDefault("")
         val localAllowed = host.isNotBlank() && LocalNetworkGuard.isAllowedCleartextHost(host)
         val internetOk = navigationEngine.isInternetAvailable()
@@ -107,9 +98,8 @@ class WifiTester @Inject constructor(
         return ComponentTestResult(
             componentName = "Wi-Fi Connectivity",
             status = status,
-            isSimulated = isSim,
-            details = "Camera=${camMetrics.connectionState.displayName}, LocalHostPolicy=${if (localAllowed) "RFC1918 OK" else "Check IP"}, Internet=${if (internetOk) "Reachable" else "Offline"}",
-            measuredLatencyMs = camMetrics.lastLatencyMs
+            details = "Camera=${camMetrics.connectionState.displayName}, LocalHostPolicy=${if (localAllowed) "RFC1918 OK" else "Check IP"}, Internet=${if (internetOk) "Online" else "Unavailable"}",
+            measuredLatencyMs = camMetrics.lastLatencyMs.takeIf { it > 0 }
         )
     }
 }
@@ -120,13 +110,11 @@ class CameraTester @Inject constructor(
 ) {
     suspend fun runCameraTest(): ComponentTestResult {
         val metrics = hardwareConnectionManager.cameraMetrics.value
-        val isSim = metrics.provenance == DataProvenance.SIMULATED
         if (metrics.connectionState == ConnectionState.DISCONNECTED) {
             return ComponentTestResult(
                 componentName = "Camera",
                 status = ComponentTestStatus.NOT_CONNECTED,
-                isSimulated = isSim,
-                details = "Camera stream not started."
+                details = "Camera disconnected. Start stream first."
             )
         }
         val frame = hardwareConnectionManager.captureTestFrame()
@@ -134,13 +122,12 @@ class CameraTester @Inject constructor(
         return ComponentTestResult(
             componentName = "Camera",
             status = if (ok) ComponentTestStatus.PASS else ComponentTestStatus.FAIL,
-            isSimulated = isSim || (frame?.provenance == DataProvenance.SIMULATED),
             details = if (ok) {
                 "Source=${frame!!.sourceLabel}, ${frame.width}x${frame.height}, FPS=${"%.1f".format(metrics.fps)}, Dropped=${metrics.droppedFrames}"
             } else {
-                metrics.errorMessage ?: "Failed to capture test frame"
+                metrics.errorMessage ?: "Failed to capture camera frame"
             },
-            measuredLatencyMs = metrics.lastLatencyMs
+            measuredLatencyMs = metrics.lastLatencyMs.takeIf { it > 0 }
         )
     }
 }
@@ -154,15 +141,12 @@ class TofSensorTester @Inject constructor(
     fun runTofCheck(expectedKnownDistanceCm: Int? = null): ComponentTestResult {
         val sensorFrame = hardwareConnectionManager.sensorData.value
         val tof = sensorFrame.tof
-        val isSim = sensorFrame.connectionState == ConnectionState.SIMULATED ||
-            tof?.provenance == DataProvenance.SIMULATED
 
         if (tof == null || sensorFrame.connectionState == ConnectionState.DISCONNECTED) {
             return ComponentTestResult(
                 componentName = "VL53L5CX ToF",
                 status = ComponentTestStatus.NOT_CONNECTED,
-                isSimulated = isSim,
-                details = "No VL53L5CX frames received."
+                details = "Sensor unavailable: no live VL53L5CX readings."
             )
         }
 
@@ -171,7 +155,6 @@ class TofSensorTester @Inject constructor(
             return ComponentTestResult(
                 componentName = "VL53L5CX ToF",
                 status = ComponentTestStatus.FAIL,
-                isSimulated = isSim,
                 details = "Fresh=${summary.isFresh}, ValidZones=${summary.validZoneCount}/64"
             )
         }
@@ -180,7 +163,6 @@ class TofSensorTester @Inject constructor(
             val centreMm = summary.centreMinMm ?: return ComponentTestResult(
                 componentName = "VL53L5CX ToF",
                 status = ComponentTestStatus.FAIL,
-                isSimulated = isSim,
                 details = "Centre zones invalid during known-distance check."
             )
             val measuredCm = centreMm / 10
@@ -190,7 +172,6 @@ class TofSensorTester @Inject constructor(
             return ComponentTestResult(
                 componentName = "VL53L5CX ToF",
                 status = if (pass) ComponentTestStatus.PASS else ComponentTestStatus.FAIL,
-                isSimulated = isSim,
                 details = "Guided check: target=${expectedKnownDistanceCm}cm, measured=${measuredCm}cm (error=${diff}cm, tol=${toleranceCm}cm)"
             )
         }
@@ -198,7 +179,6 @@ class TofSensorTester @Inject constructor(
         return ComponentTestResult(
             componentName = "VL53L5CX ToF",
             status = ComponentTestStatus.PASS,
-            isSimulated = isSim,
             details = "Valid=${summary.validZoneCount}/64, Min=${summary.minDistanceMm}mm, L/C/R=${summary.leftMinMm}/${summary.centreMinMm}/${summary.rightMinMm}mm"
         )
     }
@@ -214,13 +194,11 @@ class ImuTester @Inject constructor(
             hardwareConnectionManager.sensorData.value.imu?.let { collected.add(it) }
             delay(100L)
         }
-        val isSim = hardwareConnectionManager.currentMode.value.isSimulated
         if (collected.isEmpty()) {
             return ComponentTestResult(
                 componentName = "LSM6DS0 IMU",
                 status = ComponentTestStatus.NOT_CONNECTED,
-                isSimulated = isSim,
-                details = "No LSM6DS0 samples received."
+                details = "Sensor unavailable: no live LSM6DS0 samples."
             )
         }
         val latest = collected.last()
@@ -229,7 +207,6 @@ class ImuTester @Inject constructor(
         return ComponentTestResult(
             componentName = "LSM6DS0 IMU",
             status = if (gravityOk) ComponentTestStatus.PASS else ComponentTestStatus.FAIL,
-            isSimulated = isSim || latest.provenance == DataProvenance.SIMULATED,
             details = "|g|=${"%.2f".format(gravMag)} m/s², Roll=${"%.1f".format(latest.rollDeg)}°, Pitch=${"%.1f".format(latest.pitchDeg)}°"
         )
     }
@@ -253,8 +230,7 @@ class AudioTester @Inject constructor(
         return ComponentTestResult(
             componentName = "Bluetooth Earbuds & Audio",
             status = status,
-            isSimulated = false,
-            details = "Route=${st.activeRouteLabel}, TTS=${if (st.ttsReady) "Ready" else "Not Ready"}, Mic=${if (st.hasUsableMicrophone) "Available" else "Missing"}, OnDeviceSTT=$sttAvailable"
+            details = "Route=${st.activeRouteLabel}, TTS=${if (st.ttsReady) "Ready" else "Unavailable"}, Mic=${if (st.hasUsableMicrophone) "Available" else "Missing"}, OnDeviceSTT=$sttAvailable"
         )
     }
 
@@ -269,13 +245,11 @@ class PowerMonitor @Inject constructor(
 ) {
     fun inspectPowerTelemetry(): ComponentTestResult {
         val telemetry = hardwareConnectionManager.sensorData.value.telemetry
-        val isSim = hardwareConnectionManager.currentMode.value.isSimulated
         if (hardwareConnectionManager.sensorData.value.connectionState == ConnectionState.DISCONNECTED) {
             return ComponentTestResult(
                 componentName = "Battery Telemetry",
                 status = ComponentTestStatus.NOT_CONNECTED,
-                isSimulated = isSim,
-                details = "Battery telemetry unavailable (glasses not connected)."
+                details = "Hardware not connected."
             )
         }
         val pct = telemetry?.batteryPercent
@@ -284,14 +258,12 @@ class PowerMonitor @Inject constructor(
             return ComponentTestResult(
                 componentName = "Battery Telemetry",
                 status = ComponentTestStatus.NOT_SUPPORTED,
-                isSimulated = isSim,
-                details = "Battery telemetry unavailable."
+                details = "Unsupported by firmware."
             )
         }
         return ComponentTestResult(
             componentName = "Battery Telemetry",
             status = ComponentTestStatus.PASS,
-            isSimulated = isSim,
             details = "Battery=${pct ?: "?"}%, Voltage=${mv ?: "?"}mV, Charging=${telemetry.isCharging ?: "Unknown"}"
         )
     }
