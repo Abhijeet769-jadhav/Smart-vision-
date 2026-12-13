@@ -1,11 +1,15 @@
 package com.smartvision.app.audio
 
+import android.app.ActivityManager
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
@@ -68,7 +72,8 @@ class SherpaVoiceEngine @Inject constructor(
     private var keywordSpotter: KeywordSpotter? = null
     private var vad: Vad? = null
     private var offlineRecognizer: OfflineRecognizer? = null
-    private var modelsPrepared = false
+    private var wakeModelsPrepared = false
+    private var asrModelsPrepared = false
 
     private var audioLoopJob: Job? = null
     private var lastTtsFinishedAtMs = 0L
@@ -90,15 +95,19 @@ class SherpaVoiceEngine @Inject constructor(
         onStateCallback = onFallbackError
     }
 
+    /**
+     * Lightweight startup initializer for continuous hands-free listening:
+     * extracts and loads ONLY Zipformer KWS (~5 MB) and Silero VAD (~0.2 MB).
+     * Heavy Moonshine ASR (~44 MB .ort / ~150 MB native RAM) is deferred until a command is captured.
+     */
     @Synchronized
-    fun ensureInitialized(): Boolean {
-        if (modelsPrepared && keywordSpotter != null && offlineRecognizer != null) {
+    fun ensureWakeInitialized(): Boolean {
+        if (wakeModelsPrepared && keywordSpotter != null) {
             return true
         }
         return runCatching {
             val kwsDir = copyAssetDir("sherpa-kws")
             val vadDir = copyAssetDir("sherpa-vad")
-            val asrDir = copyAssetDir("sherpa-asr")
 
             val kwsEncoder = File(kwsDir, "encoder.int8.onnx")
             val kwsDecoder = File(kwsDir, "decoder.onnx")
@@ -106,16 +115,14 @@ class SherpaVoiceEngine @Inject constructor(
             val kwsTokens = File(kwsDir, "tokens.txt")
             val kwsKeywords = File(kwsDir, "keywords.txt")
             val vadModel = File(vadDir, "silero_vad.int8.onnx")
-            val asrEncoder = File(asrDir, "encoder_model.ort")
-            val asrDecoder = File(asrDir, "decoder_model_merged.ort")
-            val asrTokens = File(asrDir, "tokens.txt")
 
-            if (!kwsEncoder.exists() || !asrEncoder.exists() || !asrDecoder.exists()) {
+            if (!kwsEncoder.exists() || !kwsDecoder.exists() || !kwsJoiner.exists() || !kwsTokens.exists() || !kwsKeywords.exists()) {
                 _wakeState.value = WakeWordState.UNAVAILABLE
                 return false
             }
 
             if (keywordSpotter == null) {
+                Log.i(TAG, "Initializing KeywordSpotter...")
                 val kwsConfig = KeywordSpotterConfig(
                     featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
                     modelConfig = OnlineModelConfig(
@@ -125,7 +132,7 @@ class SherpaVoiceEngine @Inject constructor(
                             joiner = kwsJoiner.absolutePath
                         ),
                         tokens = kwsTokens.absolutePath,
-                        numThreads = 2,
+                        numThreads = 1,
                         provider = "cpu",
                         modelType = "zipformer2"
                     ),
@@ -136,16 +143,18 @@ class SherpaVoiceEngine @Inject constructor(
                     numTrailingBlanks = 2
                 )
                 keywordSpotter = KeywordSpotter(assetManager = null, config = kwsConfig)
+                Log.i(TAG, "KeywordSpotter initialized.")
             }
 
             if (vad == null && vadModel.exists()) {
+                Log.i(TAG, "Initializing Silero VAD...")
                 val vadConfig = VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = vadModel.absolutePath,
                         threshold = 0.45f,
                         minSilenceDuration = 0.45f,
                         minSpeechDuration = 0.20f,
-                        windowSize = 512,
+                        windowSize = VAD_WINDOW_SIZE,
                         maxSpeechDuration = 7.0f
                     ),
                     sampleRate = SAMPLE_RATE,
@@ -153,9 +162,39 @@ class SherpaVoiceEngine @Inject constructor(
                     provider = "cpu"
                 )
                 vad = Vad(assetManager = null, config = vadConfig)
+                Log.i(TAG, "Silero VAD initialized.")
+            }
+
+            wakeModelsPrepared = true
+            true
+        }.getOrElse { err ->
+            Log.e(TAG, "Wake engine initialization failed: ${err.message}", err)
+            _wakeState.value = WakeWordState.ERROR
+            false
+        }
+    }
+
+    /**
+     * On-demand initializer for offline Moonshine ASR. Kept separate from startup KWS
+     * so normal idle monitoring does not hold ~150 MB of ASR ORT buffers in RAM.
+     */
+    @Synchronized
+    fun ensureAsrInitialized(): Boolean {
+        if (asrModelsPrepared && offlineRecognizer != null) {
+            return true
+        }
+        return runCatching {
+            val asrDir = copyAssetDir("sherpa-asr")
+            val asrEncoder = File(asrDir, "encoder_model.ort")
+            val asrDecoder = File(asrDir, "decoder_model_merged.ort")
+            val asrTokens = File(asrDir, "tokens.txt")
+
+            if (!asrEncoder.exists() || !asrDecoder.exists() || !asrTokens.exists()) {
+                return false
             }
 
             if (offlineRecognizer == null) {
+                Log.i(TAG, "Initializing Moonshine OfflineRecognizer on demand...")
                 val asrConfig = OfflineRecognizerConfig(
                     featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
                     modelConfig = OfflineModelConfig(
@@ -164,22 +203,25 @@ class SherpaVoiceEngine @Inject constructor(
                             mergedDecoder = asrDecoder.absolutePath
                         ),
                         tokens = asrTokens.absolutePath,
-                        numThreads = 2,
+                        numThreads = if (isLowMemoryDevice()) 1 else 2,
                         provider = "cpu",
                         modelType = "moonshine"
                     ),
                     decodingMethod = "greedy_search"
                 )
                 offlineRecognizer = OfflineRecognizer(assetManager = null, config = asrConfig)
+                Log.i(TAG, "Moonshine OfflineRecognizer initialized.")
             }
 
-            modelsPrepared = true
+            asrModelsPrepared = true
             true
-        }.getOrElse {
-            _wakeState.value = WakeWordState.ERROR
+        }.getOrElse { err ->
+            Log.e(TAG, "ASR initialization failed: ${err.message}", err)
             false
         }
     }
+
+    fun ensureInitialized(): Boolean = ensureWakeInitialized() && ensureAsrInitialized()
 
     fun isOfflineModelAssetsBundled(): Boolean = runCatching {
         val kws = context.assets.list("sherpa-kws")?.isNotEmpty() == true
@@ -194,13 +236,21 @@ class SherpaVoiceEngine @Inject constructor(
             _wakeState.value = WakeWordState.ERROR
             return
         }
+        if (isVeryLowRamDevice()) {
+            Log.w(TAG, "Very low-RAM device detected (<2.5 GB); keeping background KWS dormant until mic tap.")
+            _wakeState.value = WakeWordState.STOPPED
+            return
+        }
 
         _wakeState.value = WakeWordState.INITIALIZING
         audioLoopJob = scope.launch {
-            if (!ensureInitialized()) {
-                _wakeState.value = WakeWordState.UNAVAILABLE
-                return@launch
-            }
+            try {
+                // Allow initial Compose/DataStore/TTS frames to settle before loading native ONNX KWS
+                delay(1_200L)
+                if (!ensureWakeInitialized()) {
+                    _wakeState.value = WakeWordState.UNAVAILABLE
+                    return@launch
+                }
 
             val kws = keywordSpotter ?: return@launch
             val kwsStream = kws.createStream()
@@ -225,7 +275,7 @@ class SherpaVoiceEngine @Inject constructor(
                 return@launch
             }
 
-            bluetoothAudioManager.enableBluetoothVoiceRouting()
+            runCatching { bluetoothAudioManager.enableBluetoothVoiceRouting() }
             recorder.startRecording()
             _wakeState.value = WakeWordState.LISTENING_WAKE_WORD
 
@@ -269,63 +319,67 @@ class SherpaVoiceEngine @Inject constructor(
 
                     val floats = FloatArray(read) { i -> shortChunk[i] / 32768.0f }
 
-                    if (capturingCommand) {
-                        for (sample in floats) commandBuffer.add(sample)
-                        val energy = rmsEnergy(floats)
-                        silenceMsAccum = if (energy < SILENCE_RMS_THRESHOLD) silenceMsAccum + 64L else 0L
+                        if (capturingCommand) {
+                            for (sample in floats) commandBuffer.add(sample)
+                            val energy = rmsEnergy(floats)
+                            silenceMsAccum = if (energy < SILENCE_RMS_THRESHOLD) silenceMsAccum + 64L else 0L
 
-                        val elapsedCmdMs = now - commandStartedAtMs
-                        if ((elapsedCmdMs > 700L && silenceMsAccum >= 850L) || elapsedCmdMs >= MAX_COMMAND_MS) {
-                            capturingCommand = false
-                            val samples = commandBuffer.toFloatArray()
-                            commandBuffer.clear()
-                            val transcript = transcribeOffline(samples)
-                            _wakeState.value = WakeWordState.LISTENING_WAKE_WORD
-                            if (transcript.isNotBlank()) {
-                                onCommandTranscript?.invoke(transcript)
-                            } else {
-                                onStateCallback?.invoke("Did not catch command.", false)
-                            }
-                        }
-                        continue
-                    }
-
-                    if (_wakeState.value != WakeWordState.LISTENING_WAKE_WORD) {
-                        _wakeState.value = WakeWordState.LISTENING_WAKE_WORD
-                    }
-
-                    // Gate with VAD / energy before feeding KWS stream
-                    val speechLikely = vad?.let { v ->
-                        v.acceptWaveform(floats)
-                        v.isSpeechDetected()
-                    } ?: (rmsEnergy(floats) >= SILENCE_RMS_THRESHOLD)
-
-                    if (speechLikely) {
-                        kwsStream.acceptWaveform(floats, SAMPLE_RATE)
-                        while (kws.isReady(kwsStream)) {
-                            kws.decode(kwsStream)
-                            val kw = kws.getResult(kwsStream).keyword.trim()
-                            if (kw.isNotEmpty()) {
-                                _lastWakeTimestampMs.value = SystemClock.elapsedRealtime()
-                                kws.reset(kwsStream)
-                                vad?.reset()
-                                capturingCommand = true
+                            val elapsedCmdMs = now - commandStartedAtMs
+                            if ((elapsedCmdMs > 700L && silenceMsAccum >= 850L) || elapsedCmdMs >= MAX_COMMAND_MS) {
+                                capturingCommand = false
+                                val samples = commandBuffer.toFloatArray()
                                 commandBuffer.clear()
-                                commandStartedAtMs = SystemClock.elapsedRealtime()
-                                silenceMsAccum = 0L
-                                _wakeState.value = WakeWordState.CAPTURING_COMMAND
-                                onWakeCallback?.invoke()
-                                break
+                                val transcript = transcribeOffline(samples)
+                                if (isLowMemoryDevice()) {
+                                    releaseAsr()
+                                }
+                                _wakeState.value = WakeWordState.LISTENING_WAKE_WORD
+                                if (transcript.isNotBlank()) {
+                                    onCommandTranscript?.invoke(transcript)
+                                } else {
+                                    onStateCallback?.invoke("Did not catch command.", false)
+                                }
+                            }
+                            continue
+                        }
+
+                        if (_wakeState.value != WakeWordState.LISTENING_WAKE_WORD) {
+                            _wakeState.value = WakeWordState.LISTENING_WAKE_WORD
+                        }
+
+                        // Gate with VAD / energy before feeding KWS stream
+                        val speechLikely = checkVadSpeech(floats) ?: (rmsEnergy(floats) >= SILENCE_RMS_THRESHOLD)
+
+                        if (speechLikely) {
+                            kwsStream.acceptWaveform(floats, SAMPLE_RATE)
+                            while (kws.isReady(kwsStream)) {
+                                kws.decode(kwsStream)
+                                val kw = kws.getResult(kwsStream).keyword.trim()
+                                if (kw.isNotEmpty()) {
+                                    _lastWakeTimestampMs.value = SystemClock.elapsedRealtime()
+                                    kws.reset(kwsStream)
+                                    vad?.reset()
+                                    capturingCommand = true
+                                    commandBuffer.clear()
+                                    commandStartedAtMs = SystemClock.elapsedRealtime()
+                                    silenceMsAccum = 0L
+                                    _wakeState.value = WakeWordState.CAPTURING_COMMAND
+                                    onWakeCallback?.invoke()
+                                    break
+                                }
                             }
                         }
                     }
+                } finally {
+                    runCatching { recorder.stop() }
+                    runCatching { recorder.release() }
+                    runCatching { kwsStream.release() }
+                    runCatching { bluetoothAudioManager.disableBluetoothVoiceRouting() }
+                    _wakeState.value = WakeWordState.STOPPED
                 }
-            } finally {
-                runCatching { recorder.stop() }
-                runCatching { recorder.release() }
-                runCatching { kwsStream.release() }
-                bluetoothAudioManager.disableBluetoothVoiceRouting()
-                _wakeState.value = WakeWordState.STOPPED
+            } catch (t: Throwable) {
+                Log.e(TAG, "Hands-free wake loop terminated: ${t.message}", t)
+                _wakeState.value = WakeWordState.ERROR
             }
         }
     }
@@ -350,7 +404,7 @@ class SherpaVoiceEngine @Inject constructor(
         }
 
         scope.launch {
-            if (!ensureInitialized()) {
+            if (!ensureAsrInitialized()) {
                 onFailure("Offline speech recognizer assets unavailable.")
                 return@launch
             }
@@ -373,7 +427,7 @@ class SherpaVoiceEngine @Inject constructor(
                 return@launch
             }
 
-            bluetoothAudioManager.enableBluetoothVoiceRouting()
+            runCatching { bluetoothAudioManager.enableBluetoothVoiceRouting() }
             recorder.startRecording()
             _wakeState.value = WakeWordState.CAPTURING_COMMAND
 
@@ -402,6 +456,9 @@ class SherpaVoiceEngine @Inject constructor(
             }
 
             val text = transcribeOffline(collected.toFloatArray())
+            if (isLowMemoryDevice()) {
+                releaseAsr()
+            }
             if (text.isNotBlank()) onTranscript(text) else onFailure("No speech recognized offline.")
         }
     }
@@ -413,8 +470,9 @@ class SherpaVoiceEngine @Inject constructor(
     }
 
     fun transcribeOffline(pcmSamples: FloatArray): String {
-        val rec = offlineRecognizer ?: return ""
         if (pcmSamples.size < SAMPLE_RATE / 5) return ""
+        if (!ensureAsrInitialized()) return ""
+        val rec = offlineRecognizer ?: return ""
         val stream = rec.createStream()
         return try {
             stream.acceptWaveform(pcmSamples, SAMPLE_RATE)
@@ -427,6 +485,23 @@ class SherpaVoiceEngine @Inject constructor(
         }
     }
 
+    @Synchronized
+    fun releaseAsr() {
+        runCatching { offlineRecognizer?.release() }
+        offlineRecognizer = null
+        asrModelsPrepared = false
+    }
+
+    fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            releaseAsr()
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            release()
+        }
+    }
+
+    @Synchronized
     fun release() {
         stopHandsFreeLoop()
         runCatching { keywordSpotter?.release() }
@@ -435,7 +510,37 @@ class SherpaVoiceEngine @Inject constructor(
         keywordSpotter = null
         vad = null
         offlineRecognizer = null
-        modelsPrepared = false
+        wakeModelsPrepared = false
+        asrModelsPrepared = false
+    }
+
+    private fun checkVadSpeech(floats: FloatArray): Boolean? {
+        val v = vad ?: return null
+        return runCatching {
+            var offset = 0
+            while (offset + VAD_WINDOW_SIZE <= floats.size) {
+                v.acceptWaveform(floats.copyOfRange(offset, offset + VAD_WINDOW_SIZE))
+                offset += VAD_WINDOW_SIZE
+            }
+            v.isSpeechDetected()
+        }.getOrNull()
+    }
+
+    private fun isLowMemoryDevice(): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        if (am.isLowRamDevice) return true
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return info.totalMem < 4_200L * 1024L * 1024L
+    }
+
+    private fun isVeryLowRamDevice(): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+        if (am.isLowRamDevice) return true
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        // Below ~2.5 GB total RAM (e.g. 2 GB emulators / Go devices), avoid permanent background ONNX KWS
+        return info.totalMem < 2_500L * 1024L * 1024L
     }
 
     private fun copyAssetDir(assetFolder: String): File {
@@ -465,8 +570,10 @@ class SherpaVoiceEngine @Inject constructor(
     }
 
     companion object {
+        private const val TAG = "SherpaVoiceEngine"
         private const val SAMPLE_RATE = 16_000
-        private const val CHUNK_SAMPLES = 1024 // ~64ms at 16 kHz
+        private const val VAD_WINDOW_SIZE = 512
+        private const val CHUNK_SAMPLES = 1024 // ~64ms at 16 kHz (2 x 512 VAD windows)
         private const val TTS_TAIL_GUARD_MS = 280L
         private const val MAX_COMMAND_MS = 5_500L
         private const val SILENCE_RMS_THRESHOLD = 0.012f

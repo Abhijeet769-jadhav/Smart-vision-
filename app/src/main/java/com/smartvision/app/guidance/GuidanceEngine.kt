@@ -139,7 +139,10 @@ class GuidanceEngine @Inject constructor(
     }
 
     fun syncWakeWordLoop(enabled: Boolean = latestSettings.handsFreeWakeWordEnabled) {
-        if (enabled && PermissionHelper.checkStatus(context).microphoneGranted) {
+        if (enabled &&
+            latestSettings.onboardingCompleted &&
+            PermissionHelper.checkStatus(context).microphoneGranted
+        ) {
             sherpaVoiceEngine.startHandsFreeLoop()
         } else {
             sherpaVoiceEngine.stopHandsFreeLoop()
