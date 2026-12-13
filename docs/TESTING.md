@@ -1,25 +1,31 @@
 # SmartVision Testing Strategy & Verification Matrix
 
 ## 1. Automated Unit Tests (`app/src/test/`)
-Executed via `./gradlew :app:testDebugUnitTest --no-daemon --offline` — **23/23 tests passing (0 failures, 0 skipped, 0 errors)**:
-- `AiAndFusionTest` (**6 tests**): `DirectionClassifier` L/C/R partitioning, YOLO tensor decoding + NMS, independent critical ToF hazards without camera detections, rapid head-turn semantic-distance suppression, **ByteTrack** persistent track ID matching across frames, and **PerformanceProfileManager** thermal throttling (`LITE` downgrade under thermal stress).
-- `AudioPriorityTest` (**1 test**): P0 obstacle interruption over P2 navigation prompts, deduplication, and `safe` phrasing prohibition.
-- `TofAndImuTest` (**5 tests**): VL53L5CX 8×8 L/C/R region mapping & invalid-zone filtering, isolated outlier spike rejection, stale-frame detection, **Madgwick ImuFilter** roll/pitch convergence & zero-reference calibration, and **Adaptive EMA** closing speed + Time-To-Collision estimation.
-- `WifiSensorProviderTest` (**3 tests**): ESP32 `:82/api/sensors` JSON parsing, malformed packet rejection, and manual-only connection behavior without auto-reconnect.
-- `NavigationAndHardwareLabTest` (**7 tests**): Hybrid NLP `VoiceIntentParser` intent extraction + fuzzy typo matching, `ConversationContextManager` confirmation flow, `GoogleMapsNavigationLauncher` walking URI construction, `DiagnosticReportExporter` PII-free export, and `HardwareTestManager` explicit hardware-not-connected reporting.
-- `UiAccessibilityTest` (**1 test**): TalkBack semantics, connection-status labels without relying solely on color, and minimum touch target accessibility checks.
+Executed via `./gradlew :app:testDebugUnitTest --no-daemon` — **23/23 tests passed (0 failures, 0 errors, 0 skipped)**:
+- `AiAndFusionTest` (**6 tests**): `DirectionClassifier` L/C/R partitioning, YOLO tensor decoding + NMS, independent critical ToF hazards without camera detections, rapid head-turn semantic-distance suppression, `ByteTracker` track persistence, and `PerformanceProfileManager` thermal throttling.
+- `AudioPriorityTest` (**1 test**): P0 interruption over P2 navigation, deduplication, and `safe` wording prohibition.
+- `TofAndImuTest` (**5 tests**): VL53L5CX 8×8 L/C/R zone mapping, outlier filtering, stale detection, Madgwick `ImuFilter` orientation & zero calibration, and Adaptive EMA closing speed + TTC.
+- `WifiSensorProviderTest` (**4 tests**): Port 80 `http://<host>/sensors` URL construction (default `192.168.55.21`), primary firmware `{distance:[64], ax..gz}` JSON parsing, all-zero and malformed array rejection, and stagnant unchanging telemetry detection (`ConnectionState.STALE`).
+- `NavigationAndHardwareLabTest` (**6 tests**): Deterministic parsing for all 12 `VoiceIntentType` commands, `GoogleMapsNavigationLauncher` walking URIs, `PerformanceProfileManager` 320p baseline + thermal fallback, `LocalNetworkGuard` private-IP enforcement, `DiagnosticReportExporter` PII-free TXT/CSV/JSON reports, and disconnected initial `WifiSensorProvider` state.
+- `UiAccessibilityTest` (**1 test**): TalkBack `contentDescription` semantics and non-color-only status labels (`Connected`, `Not Connected`).
 
-## 2. On-Device / Emulator Instrumentation Tests (`app/src/androidTest/`)
-Executed via `./gradlew :app:connectedDebugAndroidTest --no-daemon --offline` on `Medium_Phone(AVD) - 16` — **3/3 tests passing (0 failures, 0 skipped, 0 errors)**:
-- `RealYoloDetectionTest.detectsRealObjectsAcrossAdaptiveYolo26nInt8Resolutions` (`4.662s`): Loads all three real quantized models (`320`, `416`, `640`) through `ObjectDetector` on real test assets (`bus.jpg`, `zidane.jpg`) and verifies real `bus` and `person` detections and L/C/R direction assignments. Measured on `Medium_Phone` Android 16 emulator (`LiteRT CPU (4 threads)` fallback on x86_64 emulator GPU-absent environment):
-  - `yolo26n_320_int8.tflite`: `159 ms` (`5` detections on `bus.jpg`: `person:0.88@LEFT`, `person:0.82@CENTRE`, `bus:0.79@CENTRE`, `person:0.47@RIGHT`, `person:0.38@LEFT`)
-  - `yolo26n_416_int8.tflite`: `188 ms` (`6` detections on `bus.jpg`: `person:0.89@LEFT`, `person:0.89@CENTRE`, `bus:0.83@CENTRE`, `person:0.69@RIGHT`, `person:0.69@RIGHT`, `person:0.50@LEFT`)
-  - `yolo26n_640_int8.tflite`: `413 ms` (`5` detections on `bus.jpg`: `bus:0.93@CENTRE`, `person:0.92@LEFT`, `person:0.91@CENTRE`, `person:0.87@RIGHT`, `person:0.54@LEFT`)
-- `SmartVisionEndToEndTest.devicesAndCameraShowRealDisconnectedStatesWithoutFakeData` (`18.323s`): Verifies manual Wi-Fi scan UI and real disconnected/unavailable telemetry states without fake sensor/route injection.
-- `SmartVisionEndToEndTest.onboardingToHomeSettingsAndAboutFlow` (`7.098s`): Verifies end-to-end navigation across Onboarding, Home, cleaned Settings, and About SmartVision screens.
+## 2. Emulator Instrumentation Tests (`app/src/androidTest/`)
+Executed via `./gradlew :app:connectedDebugAndroidTest --no-daemon --offline` on `Medium_Phone(AVD) - 16` — **2/2 tests passed (0 failures, 0 errors, 0 skipped)**:
+- `RealYoloDetectionTest`: Loads real quantized `yolo26n_320_int8.tflite`, `yolo26n_416_int8.tflite`, and `yolo26n_640_int8.tflite` via LiteRT CPU (4 threads) on `bus.jpg`:
+  - `YOLO26n-320`: `92 ms` (`5` detections: `person:0.88@LEFT`, `person:0.82@CENTRE`, `bus:0.79@CENTRE`, `person:0.47@RIGHT`, `person:0.38@LEFT`)
+  - `YOLO26n-416`: `92 ms` (`6` detections)
+  - `YOLO26n-640`: `197 ms` (`5` detections)
+- `SmartVisionEndToEndTest`: Navigates across Home -> Devices (`192.168.55.21`, Open Android Bluetooth Settings) -> Navigate (`Walking Navigation`, `Open Google Maps`) -> Hardware Test (`Run All Tests`) -> `About SmartVision` -> `Back`, confirming real disconnected states with zero dummy data.
 
-## 3. Physical Hardware & Field Tests (Pending Physical Hardware)
-- Live XIAO ESP32-S3 Sense Wi-Fi MJPEG stream (`:81/stream`) and HTTP JSON polling (`:82/api/sensors`) over local AP / hotspot.
-- Physical GPU vs CPU inference latency benchmarking on a 2021+ mid-range ARM64 Android smartphone (emulator lacks hardware GPU Vulkan/OpenGL delegate).
-- End-to-end Bluetooth earbuds `"Hey Smart Glasses"` KWS + offline Moonshine ASR voice test in outdoor noise.
-- Physical VL53L5CX known-distance calibration, LSM6DS0 Madgwick orientation check, and live Google Maps pedestrian intent handoff under sighted supervision.
+## 3. Emulator Launch & Memory Stability Run (Exact Built `app-debug.apk` on `Medium_Phone`)
+- **10 Consecutive Cold Launches** (`am force-stop` + `am start -W` + 4s settle): **10/10 succeeded** with zero process deaths (`TotalTime`: `10065 ms`, `4556 ms`, `4225 ms`, `3951 ms`, `3902 ms`, `3849 ms`, `3451 ms`, `3296 ms`, `3264 ms`, `7209 ms`).
+- **Continuous Foreground Idle Observation** (`PID 7089`): Observed through **300s (5 minutes)** before external session interruption (`TOTAL PSS`: `121.5 MB -> 123.8 MB`; `TOTAL RSS`: `221.4 MB -> 223.6 MB`; `Native Heap`: `10.6 MB`; `Dalvik Heap`: `8.8 MB`; zero crash/restarts). Note: the remaining 300s of a full 10-minute idle soak and live physical device tests did not complete because no physical ADB phone was connected and the earlier 10-minute background wait was canceled at T+300s.
+
+## 4. Build & Artifact Verification
+- `:app:lintDebug`, `:app:assembleDebug`, `:app:assembleDebugAndroidTest`, `:app:assembleRelease` (`minifyEnabled = true`, `shrinkResources = true`): **BUILD SUCCESSFUL**.
+- `app-debug.apk`: **105,612,957 bytes (100.72 MB)**
+- `app-release-unsigned.apk`: **24,850,106 bytes (23.70 MB)**
+
+## 5. Pending Physical Hardware Verification Matrix
+- Live XIAO ESP32-S3 Wi-Fi dashboard (`/`), MJPEG stream (`:81/stream`), and sensor telemetry (`/sensors`): **Pending physical hardware**
+- Physical smartphone multi-hour stability + OEM Bluetooth earbuds routing + live Google Maps walking handoff: **Pending physical device**

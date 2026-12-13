@@ -1,36 +1,41 @@
-# SmartVision — Upgraded Software Architecture
+# SmartVision — Clean Software Architecture
 
 ## Architectural Pattern
-SmartVision follows **MVVM + Clean Architecture** with unidirectional data flow (`StateFlow` / `SharedFlow`), Kotlin Coroutines, and **Hilt** dependency injection, built with Jetpack Compose and Material 3 targeting Android 10+ (API 29+, target/compile SDK 35) and smartphones with >=4 GB RAM.
+SmartVision follows **MVVM + Clean Architecture** with unidirectional data flow (`StateFlow` / `SharedFlow`), Kotlin Coroutines, and **Hilt** dependency injection, built with Jetpack Compose and Material 3 targeting **Android 10+ (API 29+, compile/target SDK 35)**.
+
+## Startup & Memory Discipline
+To guarantee fast, crash-free launch on ~2–4 GB RAM devices without low-memory process termination:
+- At startup, only `SmartVisionApplication`, Hilt, lightweight DataStore preferences (`SettingsRepositoryImpl`), and the 4-tab Compose shell initialize.
+- **Deferred heavy components**: LiteRT (`ObjectDetector`), camera MJPEG/CameraX streaming, ESP32 sensor HTTP polling, GPS location listeners, `WalkingAssistanceService`, and Android `SpeechRecognizer` are initialized **only when explicitly started by the user**.
+- `SmartVisionApplication.onTrimMemory` / `onLowMemory` and `SensorFusionEngine.stop()` release active `ObjectDetector` LiteRT interpreters immediately.
+- `PhoneCameraProvider` holds a `WeakReference<LifecycleOwner>` so Activity instances cannot leak.
 
 ## Layer & Package Breakdown (`com.smartvision.app`)
 - `core/`:
-  - `AppConfig`: Default Wi-Fi glasses endpoint (`192.168.4.1`, `:81/stream`, `:82/api/sensors`), adaptive YOLO26n INT8 resolution config, ByteTrack & sensor-fusion timing, and safety thresholds.
-  - `PerformanceProfileManager`: Monitors Android `PowerManager.ThermalStatus` (Android 10+ Thermal API), battery status, and system memory (`ActivityManager.MemoryInfo`) to dynamically select `LITE` (320px), `BALANCED` (416px), or `PERFORMANCE` (640px) profiles and adaptive frame throttling intervals.
-  - `PermissionHelper`, `LocalNetworkGuard`, `DiagnosticsLogger`: Runtime permissions (Wi-Fi/network, Location, Camera, Microphone, `BLUETOOTH_CONNECT` for earbuds only — glasses BLE permissions removed) and Wi-Fi/cellular coexistence helpers.
-- `domain/`: Pure Kotlin domain models (`SensorFrame`, `TofFrame`, `ImuSample`, `DetectionResult`, `ObstacleHazard`, `AudioAlert`, `NavigationState`, `HardwareTestReport`, `ConnectionState`, `PerformanceTelemetry`) and repository/provider interfaces.
+  - `AppConfig`: Default Wi-Fi glasses host (`192.168.55.21`), endpoints (`http://<host>/sensors`, `http://<host>:81/stream`), YOLO26n INT8 resolution configuration (`320` / `416` / `640` with `320` CPU XNNPACK baseline), ByteTrack & fusion timings.
+  - `PerformanceProfileManager`: Event-driven thermal (`PowerManager.ThermalStatus`), RAM, and battery inspector refreshed on frame processing (no infinite background polling loop).
+  - `PermissionHelper`, `LocalNetworkGuard`: Runtime permissions (`CAMERA`, `RECORD_AUDIO`, `ACCESS_FINE_LOCATION`/`COARSE`, `BLUETOOTH_CONNECT`, `POST_NOTIFICATIONS`) and private-IP cleartext guard.
+- `domain/`: Pure Kotlin domain models (`SensorFrame`, `TofFrame`, `ImuSample`, `DetectionResult`, `ObstacleHazard`, `AudioGuidanceModels`, `NavigationModels`, `HardwareLabModels`, `ConnectionState`) and provider interfaces.
 - `connectivity/`:
-  - `WifiSensorProvider`: Connects manually to XIAO ESP32-S3 Sense over Wi-Fi (`:82/api/sensors`), parses HTTP JSON telemetry (`cameraReady`, `imuReady`, `tofReady`, 6-axis `accelerometer`/`gyroscope`, 64-zone VL53L5CX `distanceZones`, `nearestDistanceMM`), and supports user-initiated local IP/subnet discovery.
-  - `WifiCameraManager`: HTTP MJPEG/JPEG streaming client (`:81/stream`, `/capture`) with private-IP enforcement, frame timestamping, measured FPS/dropped-frame tracking, and latest-frame emission.
-  - `TofProcessor`: VL53L5CX 8×8 zone processor with invalid-zone filtering, single-zone outlier rejection, **Adaptive EMA** smoothing (faster alpha on large distance jumps), relative closing-speed (m/s) calculation, and Time-To-Collision (TTC) estimation.
-  - `ImuFilter`: 6-DoF **Madgwick quaternion filter** (`beta` calibration, zero-reference reset, stationary gyro bias calibration, accelerometer/gyroscope pitch & roll estimation).
-  - `HardwareConnectionManager`: Unified facade managing manual Wi-Fi glasses connectivity and Phone CameraX test mode.
+  - `WifiSensorProvider`: Manual Wi-Fi HTTP/JSON client (`http://<host>/sensors`) parsing `{ "distance": [64 ints], "ax", "ay", "az", "gx", "gy", "gz" }` with finite checks, wrong-length/all-zero rejection, stale unchanged payload detection (`STAGNANT_LIMIT = 25`), shared per-Wi-Fi `OkHttpClient`, and clean `disconnect()` call cancellation.
+  - `WifiCameraManager`: Bounded MJPEG stream parser (`http://<host>:81/stream`) with SOI/EOI JPEG validation, single active stream per session, FPS measurement, and latest-frame delivery (zero `/capture` dependency).
+  - `PhoneCameraProvider`: Optional CameraX test mode with `WeakReference<LifecycleOwner>`.
+  - `TofProcessor`: VL53L5CX 8×8 Left/Centre/Right zone processor, outlier filtering, Adaptive EMA smoothing, closing-speed, and Time-To-Collision calculation.
+  - `ImuFilter`: 6-DoF Madgwick quaternion orientation filter + stationary gyro bias calibration.
+  - `HardwareConnectionManager`: Unified manual facade exposing ESP32 connection/probe controls and sensor errors.
 - `ai/`:
-  - `ObjectDetector` & `ModelManager`: **Google LiteRT** (`1.4.2`) runtime running **YOLO26n INT8** (`yolo26n_320_int8.tflite`, `yolo26n_416_int8.tflite`, `yolo26n_640_int8.tflite`) with automatic GPU delegate selection (`litert-gpu`) and 4-thread CPU XNNPACK fallback.
-  - `DetectionPostprocessor` & `DirectionClassifier`: Decodes YOLO26n NMS-free `[1, 300, 6]` output tensors (plus fallback support for raw multi-anchor tensors), classifies `LEFT` / `CENTRE` / `RIGHT` relative directions, and applies calibrated FOV projection.
-  - `tracking/ByteTracker`: Pure-Kotlin multi-object tracker using two-stage high/low-confidence IoU matching, linear velocity prediction, and persistent `trackId` assignment across frames.
-  - `ObstacleAnalyzer` & `SensorFusionEngine`: Synchronizes camera detections (with `trackId`), calibrated spatial ToF zones, relative closing-speed / TTC, and Madgwick head-rotation rate for dynamic risk assessment (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) and independent proximity fallback alerts when vision is occluded or rapid head movement occurs.
+  - `ObjectDetector` & `ModelManager`: **Google LiteRT (`1.4.2`)** running **YOLO26n INT8** (`yolo26n_320_int8.tflite` CPU baseline, plus adaptive `416`/`640`).
+  - `DetectionPostprocessor` & `DirectionClassifier`: NMS-free `[1, 300, 6]` decoder + `LEFT`/`CENTRE`/`RIGHT` classification.
+  - `tracking/ByteTracker`: Lightweight two-stage IoU multi-object tracker.
+  - `ObstacleAnalyzer` & `SensorFusionEngine`: Synchronizes camera detections, ToF zones, and Madgwick IMU orientation on a single dedicated AI worker thread.
 - `audio/`:
-  - `SherpaVoiceEngine`: Offline voice pipeline bundled via `sherpa-onnx-static-link-onnxruntime-2.0.4.aar` combining **Silero VAD** (`silero_vad.int8.onnx`), **Keyword Spotting** (`"Hey Smart Glasses"` via Sherpa Zipformer int8), and **Offline Speech Recognition** (Moonshine tiny quantized `.ort`).
-  - `SpeechRecognitionManager`: Uses `SherpaVoiceEngine` offline first, with Android on-device `SpeechRecognizer` fallback.
-  - `BluetoothAudioManager`, `TextToSpeechManager`, `AudioPriorityManager`: Bluetooth earbuds audio routing/monitoring, Android TTS, and unified P0–P4 priority interruption queue with deduplication and cooldowns.
+  - `SpeechRecognitionManager`: On-demand Android on-device `SpeechRecognizer` (online fallback only when internet exists; destroys recognizer on completion/error/stop).
+  - `BluetoothAudioManager`, `TextToSpeechManager`, `AudioPriorityManager`: Earbuds detection, volume control, Android Bluetooth Settings launch, and P0–P4 interruption queue.
 - `guidance/`:
-  - `GuidanceEngine`: Central arbiter merging obstacle hazards, Google Maps navigation launch events, audio/hardware state changes, and hands-free voice actions with **Adaptive Inference Scheduling**.
-  - `VoiceIntentParser`: **Hybrid NLP** parser combining deterministic command rules with normalized Levenshtein/token fuzzy matching.
-  - `ConversationContextManager` & `ValidatedActionRegistry`: Stateful multi-turn confirmation/slot dialog management (`Confirm`, `Cancel`, `Repeat`) and schema-validated action dispatch.
+  - `VoiceIntentParser`: Deterministic parser supporting 12 commands (`START_ASSISTANCE`, `STOP_ASSISTANCE`, `NAVIGATE_TO`, `CONNECT_GLASSES`, `DISCONNECT_GLASSES`, `CONNECT_EARBUDS`, `DISCONNECT_EARBUDS`, `VOLUME_UP`, `VOLUME_DOWN`, `REPEAT_LAST_ALERT`, `CONNECTION_STATUS`, `CANCEL`).
+  - `GuidanceEngine`: Coordinates `WalkingAssistanceService`, camera/sensor fusion, audio alerts, and voice actions.
 - `navigation/`:
-  - `LocationManager`: **Google Fused Location Provider** (`play-services-location`) with native Android `LocationManager` fallback.
-  - `GoogleMapsNavigationLauncher` & `NavigationEngine`: Launches official Google Maps pedestrian walking navigation (`google.navigation:q=<dest>&mode=w`, zero paid APIs) while keeping SmartVision walking assistance active via foreground services.
-- `hardwarelab/`: Real hardware diagnostic testers (`BoardTester`, `CameraTester`, `TofSensorTester`, `ImuTester`, `WifiTester`, `AudioTester`, `PowerMonitor`), `SerialMonitorManager`, `SerialPlotterManager`, `SelfTestRunner`, and TXT/CSV/JSON `DiagnosticReportExporter`.
-- `services/`: `WalkingAssistanceService` and `NavigationForegroundService` for concurrent background operation.
-- `presentation/`: Material 3 accessible Jetpack Compose screens with full TalkBack support, dark/light/high-contrast themes, and hardware calibration controls.
+  - `LocationManager` & `GoogleMapsNavigationLauncher` & `NavigationEngine`: On-demand Fused Location + native fallback and official Google Maps pedestrian walking intents (`google.navigation:q=<dest>&mode=w`, zero paid APIs).
+- `hardwarelab/`: `ComponentTesters`, `SelfTestRunner`, `HardwareTestManager`, and `DiagnosticReportExporter` (TXT/CSV/JSON).
+- `services/`: Single foreground service (`WalkingAssistanceService`).
+- `presentation/`: Minimal 4-tab Material 3 Compose UI (`Home`, `Devices`, `Navigate`, `Test`) plus toolbar `About SmartVision` page.

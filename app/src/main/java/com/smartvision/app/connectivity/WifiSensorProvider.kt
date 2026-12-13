@@ -5,20 +5,16 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
+import android.util.Log
+import com.smartvision.app.core.config.AppSettings
 import com.smartvision.app.core.network.LocalNetworkGuard
-import com.smartvision.app.core.utilities.TimeUtils
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.DataProvenance
 import com.smartvision.app.domain.models.DeviceTelemetry
-import com.smartvision.app.domain.models.DiagnosticCommand
-import com.smartvision.app.domain.models.DiagnosticCommandResponse
 import com.smartvision.app.domain.models.ImuSample
-import com.smartvision.app.domain.models.LogSeverity
 import com.smartvision.app.domain.models.SensorFrame
 import com.smartvision.app.domain.models.SensorHealthStatus
-import com.smartvision.app.domain.models.SerialLogEntry
 import com.smartvision.app.domain.models.TofFrame
-import com.smartvision.app.domain.repositories.DiagnosticTransportProvider
 import com.smartvision.app.domain.repositories.DiscoveredGlassesDevice
 import com.smartvision.app.domain.repositories.SensorDataProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -27,42 +23,41 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URI
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Wi-Fi HTTP/JSON sensor & diagnostic provider compatible with the team's XIAO ESP32-S3 Sense
- * firmware:
- * - Camera stream: http://<host>:81/stream (and http://<host>/capture)
- * - Sensor API:    http://<host>:82/api/sensors (GET, ~10 Hz)
- * - Optional cmd:  http://<host>:82/command (POST JSON; falls back to /api/sensors for PING/STATUS)
+ * Wi-Fi HTTP/JSON sensor client matched to the supplied ESP32-S3 firmware:
+ * - Dashboard:     http://<host>/
+ * - Camera MJPEG:  http://<host>:81/stream
+ * - Telemetry:     http://<host>/sensors  (GET JSON)
  *
- * Supports both the firmware's native JSON schema (`cameraReady`, `imuReady`, `tofReady`,
- * `accelerometer`, `gyroscope`, `distanceZones`) and the generic logical schema (`tof`, `imu`).
+ * Primary JSON schema:
+ * {
+ *   "distance": [64 ints in mm],
+ *   "ax": float, "ay": float, "az": float,
+ *   "gx": float, "gy": float, "gz": float
+ * }
  */
 @Singleton
 class WifiSensorProvider @Inject constructor(
     @ApplicationContext private val context: Context
-) : SensorDataProvider, DiagnosticTransportProvider {
+) : SensorDataProvider {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val imuFilter = ImuFilter()
@@ -77,26 +72,17 @@ class WifiSensorProvider @Inject constructor(
     override val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
-    override val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+    val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
-    private val _supportedCommands = MutableStateFlow(
-        setOf(
-            DiagnosticCommand.PING,
-            DiagnosticCommand.GET_STATUS,
-            DiagnosticCommand.GET_SENSOR_STATUS
-        )
-    )
-    override val supportedCommands: StateFlow<Set<DiagnosticCommand>> = _supportedCommands.asStateFlow()
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
-    private val _serialLogs = MutableSharedFlow<SerialLogEntry>(extraBufferCapacity = 128)
-    override val serialLogs: Flow<SerialLogEntry> = _serialLogs.asSharedFlow()
-
-    private var esp32Host: String = "192.168.4.1"
-    private var sensorPort: Int = DEFAULT_SENSOR_PORT
+    private var esp32Host: String = AppSettings.DEFAULT_ESP32_IP
     private var sensorPath: String = DEFAULT_SENSOR_PATH
     private var pollJob: Job? = null
-    private val requestCounter = AtomicInteger(1)
-    private val logCounter = AtomicLong(1)
+
+    @Volatile
+    private var activeCall: Call? = null
     private val pollSequence = AtomicLong(1)
     private val startedElapsedMs = SystemClock.elapsedRealtime()
     private val recentImuSamples = java.util.ArrayDeque<ImuSample>()
@@ -105,15 +91,20 @@ class WifiSensorProvider @Inject constructor(
     private var rateSamples = 0
     private var measuredRateHz = 0f
 
-    fun sensorEndpointUrl(): String = "http://$esp32Host:$sensorPort$sensorPath"
+    private var previousPayloadSignature: String? = null
+    private var stagnantCount: Int = 0
 
-    fun setBaseUrlFromCameraUrl(cameraUrl: String) {
-        runCatching {
-            val uri = URI(cameraUrl.trim())
-            if (!uri.host.isNullOrBlank()) {
-                esp32Host = uri.host
-            }
-        }
+    @Volatile
+    private var cachedClient: OkHttpClient? = null
+    @Volatile
+    private var cachedWifiHandle: Long? = null
+
+    fun currentHost(): String = esp32Host
+
+    fun sensorEndpointUrl(): String = "http://$esp32Host$sensorPath"
+
+    fun setHost(hostOrUrl: String) {
+        esp32Host = AppSettings.extractHost(hostOrUrl)
     }
 
     fun setMadgwickBeta(beta: Float) {
@@ -122,30 +113,34 @@ class WifiSensorProvider @Inject constructor(
 
     fun zeroImuReference() {
         imuFilter.zeroReference()
-        emitLog(LogSeverity.INFO, "Wi-Fi IMU zero-reference applied.")
     }
 
     fun calibrateGyroBias(): Boolean {
         val samples = synchronized(recentImuSamples) { recentImuSamples.toList() }
-        if (samples.isEmpty()) {
-            emitLog(LogSeverity.WARN, "Cannot calibrate IMU: no live LSM6DS0 samples received yet.")
-            return false
-        }
+        if (samples.isEmpty()) return false
         imuFilter.calibrateGyroBias(samples)
-        emitLog(LogSeverity.INFO, "Wi-Fi LSM6DS0 gyro bias calibrated from ${samples.size} samples.")
         return true
     }
 
-    private fun buildClient(): OkHttpClient {
+    @Synchronized
+    private fun getSharedClient(): OkHttpClient {
+        val wifiNet = findWifiNetwork()
+        val handle = wifiNet?.networkHandle
+        val existing = cachedClient
+        if (existing != null && cachedWifiHandle == handle) {
+            return existing
+        }
         val builder = OkHttpClient.Builder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
             .addInterceptor(LocalNetworkGuard.CleartextLocalOnlyInterceptor())
-
-        findWifiNetwork()?.let { wifiNet ->
+        if (wifiNet != null) {
             builder.socketFactory(wifiNet.socketFactory)
         }
-        return builder.build()
+        return builder.build().also {
+            cachedClient = it
+            cachedWifiHandle = handle
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -159,14 +154,14 @@ class WifiSensorProvider @Inject constructor(
 
     override suspend fun startScan() {
         _isScanning.value = true
+        _lastError.value = null
         val candidates = linkedSetOf(
-            "http://$esp32Host:$sensorPort$sensorPath",
-            "http://192.168.4.1:$sensorPort$sensorPath"
+            sensorEndpointUrl(),
+            AppSettings.DEFAULT_ESP32_SENSOR_URL
         )
-        emitLog(LogSeverity.INFO, "Probing Wi-Fi glasses endpoints: ${candidates.joinToString()}")
-        val probeClient = buildClient().newBuilder()
-            .connectTimeout(700, TimeUnit.MILLISECONDS)
-            .readTimeout(700, TimeUnit.MILLISECONDS)
+        val probeClient = getSharedClient().newBuilder()
+            .connectTimeout(900, TimeUnit.MILLISECONDS)
+            .readTimeout(900, TimeUnit.MILLISECONDS)
             .build()
 
         val found = mutableListOf<DiscoveredGlassesDevice>()
@@ -175,11 +170,11 @@ class WifiSensorProvider @Inject constructor(
                 val req = Request.Builder().url(url).build()
                 probeClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val host = URI(url).host ?: esp32Host
+                        val host = AppSettings.extractHost(url)
                         found.add(
                             DiscoveredGlassesDevice(
-                                name = "SmartVision ESP32-S3 Wi-Fi ($host)",
-                                address = url,
+                                name = "SmartVision ESP32 ($host)",
+                                address = host,
                                 signalDbm = 0,
                                 isSmartVisionCandidate = true
                             )
@@ -189,11 +184,6 @@ class WifiSensorProvider @Inject constructor(
             }
         }
         _discoveredDevices.value = found
-        if (found.isEmpty()) {
-            emitLog(LogSeverity.WARN, "No reachable ESP32 Wi-Fi glasses found at probed endpoints.")
-        } else {
-            emitLog(LogSeverity.INFO, "Discovered ${found.size} SmartVision Wi-Fi endpoint(s).")
-        }
         _isScanning.value = false
     }
 
@@ -201,51 +191,74 @@ class WifiSensorProvider @Inject constructor(
         _isScanning.value = false
     }
 
+    suspend fun probeOnce(hostOrUrl: String = esp32Host): Boolean {
+        val host = AppSettings.extractHost(hostOrUrl)
+        val url = "http://$host$sensorPath"
+        return runCatching {
+            val req = Request.Builder().url(url).build()
+            getSharedClient().newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return@use false
+                JSONObject(body)
+                true
+            }
+        }.getOrDefault(false)
+    }
+
     override suspend fun connect(deviceAddress: String?) {
         if (!deviceAddress.isNullOrBlank()) {
-            if (deviceAddress.startsWith("http")) {
-                setBaseUrlFromCameraUrl(deviceAddress)
-            } else if (!deviceAddress.contains(":")) {
-                esp32Host = deviceAddress.trim()
-            }
+            setHost(deviceAddress)
         }
         pollJob?.cancel()
+        activeCall?.cancel()
         imuFilter.reset()
         rateSamples = 0
         rateWindowStartMs = SystemClock.elapsedRealtime()
         measuredRateHz = 0f
+        previousPayloadSignature = null
+        stagnantCount = 0
+        _lastError.value = null
 
         val endpoint = sensorEndpointUrl()
         updateState(ConnectionState.CONNECTING)
-        emitLog(LogSeverity.INFO, "Connecting to ESP32 sensor API: $endpoint")
 
-        val client = buildClient()
         pollJob = scope.launch {
             var consecutiveErrors = 0
             while (isActive) {
                 val t0 = SystemClock.elapsedRealtime()
-                val ok = runCatching {
-                    val req = Request.Builder().url(endpoint).build()
-                    client.newCall(req).execute().use { resp ->
+                val result = runCatching {
+                    val client = getSharedClient()
+                    val call = client.newCall(Request.Builder().url(endpoint).build())
+                    activeCall = call
+                    call.execute().use { resp ->
                         if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        val body = resp.body?.string() ?: error("Empty body")
+                        val contentType = resp.header("Content-Type").orEmpty()
+                        if (contentType.isNotBlank() &&
+                            !contentType.contains("json", ignoreCase = true) &&
+                            !contentType.contains("text/plain", ignoreCase = true)
+                        ) {
+                            error("Unexpected Content-Type: $contentType")
+                        }
+                        val body = resp.body?.string() ?: error("Empty telemetry body")
                         parseSensorJson(body, SystemClock.elapsedRealtime())
                     }
+                }
+                result.onSuccess {
+                    consecutiveErrors = 0
+                    _lastError.value = null
                 }.onFailure { err ->
                     consecutiveErrors++
-                    if (consecutiveErrors == 1 || consecutiveErrors % 10 == 0) {
-                        emitLog(LogSeverity.WARN, "Wi-Fi sensor poll failed ($endpoint): ${err.message}")
-                    }
-                    if (consecutiveErrors >= 5) {
+                    _lastError.value = "Telemetry error ($endpoint): ${err.message ?: "unreachable"}"
+                    Log.w(TAG, _lastError.value ?: "Telemetry error")
+                    if (consecutiveErrors >= 4) {
                         updateState(ConnectionState.ERROR)
+                    } else if (consecutiveErrors >= 2 && _connectionState.value == ConnectionState.LIVE) {
+                        updateState(ConnectionState.STALE)
                     }
-                }.isSuccess
-
-                if (ok) {
-                    consecutiveErrors = 0
                 }
                 val elapsed = SystemClock.elapsedRealtime() - t0
-                delay((100L - elapsed).coerceAtLeast(20L)) // ~10 Hz polling
+                delay((100L - elapsed).coerceAtLeast(30L))
             }
         }
     }
@@ -253,101 +266,18 @@ class WifiSensorProvider @Inject constructor(
     override suspend fun disconnect() {
         pollJob?.cancel()
         pollJob = null
-        updateState(ConnectionState.DISCONNECTED)
-        emitLog(LogSeverity.INFO, "Wi-Fi sensor API disconnected.")
+        activeCall?.cancel()
+        activeCall = null
+        previousPayloadSignature = null
+        stagnantCount = 0
+        _lastError.value = null
+        _sensorData.value = SensorFrame(connectionState = ConnectionState.DISCONNECTED)
+        _connectionState.value = ConnectionState.DISCONNECTED
     }
 
     override suspend fun reconnect() {
         disconnect()
-        connect(null)
-    }
-
-    override suspend fun sendCommand(command: DiagnosticCommand): DiagnosticCommandResponse {
-        val reqId = requestCounter.getAndIncrement()
-        val payload = "{\"id\":$reqId,\"cmd\":\"${command.commandName}\"}"
-        emitLog(LogSeverity.CMD, "Wi-Fi TX #$reqId: ${command.commandName}")
-        val t0 = SystemClock.elapsedRealtime()
-
-        val client = buildClient()
-        val cmdUrl = "http://$esp32Host:$sensorPort/command"
-
-        val postResult = runCatching {
-            val req = Request.Builder()
-                .url(cmdUrl)
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val latency = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-                val body = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    val obj = runCatching { JSONObject(body) }.getOrNull()
-                    return@runCatching DiagnosticCommandResponse(
-                        requestId = obj?.optInt("id", reqId) ?: reqId,
-                        command = obj?.optString("cmd", command.commandName) ?: command.commandName,
-                        status = obj?.optString("status", "OK") ?: "OK",
-                        code = obj?.optInt("code", 0) ?: 0,
-                        latencyMs = latency,
-                        payloadJson = body
-                    )
-                }
-                null
-            }
-        }.getOrNull()
-
-        if (postResult != null) {
-            emitLog(LogSeverity.DATA, "Wi-Fi RX #$reqId: ${postResult.payloadJson}")
-            return postResult
-        }
-
-        // Fallback for ESP32 firmware exposing only GET /api/sensors
-        return when (command) {
-            DiagnosticCommand.PING,
-            DiagnosticCommand.GET_STATUS,
-            DiagnosticCommand.GET_SENSOR_STATUS -> {
-                runCatching {
-                    val req = Request.Builder().url(sensorEndpointUrl()).build()
-                    client.newCall(req).execute().use { resp ->
-                        val latency = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-                        val body = resp.body?.string().orEmpty()
-                        if (!resp.isSuccessful) {
-                            DiagnosticCommandResponse(reqId, command.commandName, "HTTP_${resp.code}", 4, latency, body)
-                        } else {
-                            parseSensorJson(body, SystemClock.elapsedRealtime())
-                            emitLog(LogSeverity.DATA, "Wi-Fi RX #$reqId (${latency}ms via /api/sensors)")
-                            DiagnosticCommandResponse(
-                                requestId = reqId,
-                                command = command.commandName,
-                                status = "OK",
-                                code = 0,
-                                latencyMs = latency,
-                                payloadJson = body
-                            )
-                        }
-                    }
-                }.getOrElse { err ->
-                    val latency = SystemClock.elapsedRealtime() - t0
-                    DiagnosticCommandResponse(
-                        requestId = reqId,
-                        command = command.commandName,
-                        status = "NOT_CONNECTED",
-                        code = 6,
-                        latencyMs = latency,
-                        payloadJson = "{\"error\":\"${err.message ?: "ESP32 unreachable"}\"}"
-                    )
-                }
-            }
-            else -> {
-                val latency = SystemClock.elapsedRealtime() - t0
-                DiagnosticCommandResponse(
-                    requestId = reqId,
-                    command = command.commandName,
-                    status = "NOT_SUPPORTED",
-                    code = 5,
-                    latencyMs = latency,
-                    payloadJson = "{\"status\":\"NOT_SUPPORTED\",\"message\":\"ESP32 firmware does not implement /command for ${command.commandName}\"}"
-                )
-            }
-        }
+        connect(esp32Host)
     }
 
     internal fun parseSensorJson(rawJson: String, nowElapsedMs: Long) {
@@ -363,165 +293,210 @@ class WifiSensorProvider @Inject constructor(
             rateWindowStartMs = nowElapsedMs
         }
 
-        // Branch 1: Native ESP32-S3 firmware format (`distanceZones`, `accelerometer`, `gyroscope`, `tofReady`, `imuReady`, `cameraReady`)
-        if (root.has("distanceZones") || root.has("tofReady") || root.has("imuReady")) {
-            val camReady = root.optBoolean("cameraReady", false)
-            val imuReady = root.optBoolean("imuReady", false)
-            val tofReady = root.optBoolean("tofReady", false)
+        val normalizedSignature = rawJson.trim()
+        if (normalizedSignature == previousPayloadSignature) {
+            stagnantCount++
+        } else {
+            previousPayloadSignature = normalizedSignature
+            stagnantCount = 0
+        }
+        val stagnantReading = stagnantCount >= STAGNANT_LIMIT
 
-            val tofFrame = if (tofReady && root.has("distanceZones")) {
-                val zonesArr = root.optJSONArray("distanceZones")
-                val distances = IntArray(64) { TofFrame.INVALID_DISTANCE_MM }
-                val validity = IntArray(64) { 255 }
-                if (zonesArr != null) {
-                    val count = minOf(64, zonesArr.length())
-                    for (i in 0 until count) {
-                        val d = zonesArr.optInt(i, -1)
-                        if (d in TofFrame.MIN_VALID_MM..TofFrame.MAX_VALID_MM) {
-                            distances[i] = d
-                            validity[i] = 5
-                        }
-                    }
-                }
-                TofFrame(
-                    sequence = seq,
-                    deviceTimestampMs = ts,
-                    receivedAtElapsedMs = nowElapsedMs,
-                    distancesMm = distances,
-                    validityFlags = validity,
-                    sensorStatus = SensorHealthStatus.OK,
-                    provenance = DataProvenance.REAL_HARDWARE
-                )
-            } else {
-                null
+        // Primary firmware JSON: { distance: [64], ax, ay, az, gx, gy, gz }
+        val distArray: JSONArray? = when {
+            root.has("distance") -> root.optJSONArray("distance")
+            root.has("distanceZones") -> root.optJSONArray("distanceZones")
+            else -> root.optJSONObject("tof")?.optJSONArray("distance_mm")
+        }
+        val tofValidityArr = root.optJSONObject("tof")?.optJSONArray("validity")
+        val explicitTofReady = if (root.has("tofReady")) root.optBoolean("tofReady", false) else null
+
+        val tofFrame = parseTofArray(
+            distArray = distArray,
+            valArray = tofValidityArr,
+            explicitReady = explicitTofReady,
+            stagnant = stagnantReading,
+            seq = seq,
+            ts = ts,
+            nowElapsedMs = nowElapsedMs
+        )
+
+        val rawImu = parseImuFields(root, seq, ts, nowElapsedMs)
+        val imuValid = rawImu != null && !stagnantReading && !isAllZeroImu(rawImu)
+        val imuSample = if (imuValid && rawImu != null) {
+            synchronized(recentImuSamples) {
+                if (recentImuSamples.size >= 25) recentImuSamples.pollFirst()
+                recentImuSamples.addLast(rawImu)
             }
-
-            val imuSample = if (imuReady && root.has("accelerometer") && root.has("gyroscope")) {
-                val acc = root.getJSONObject("accelerometer")
-                val gyro = root.getJSONObject("gyroscope")
-                var ax = acc.optDouble("x", 0.0).toFloat()
-                var ay = acc.optDouble("y", 0.0).toFloat()
-                var az = acc.optDouble("z", 0.0).toFloat()
-                // SparkFunLSM6DSO::readFloatAccel* returns g (~1.0 at rest); convert to m/s^2 if in g
-                val mag = sqrt(ax * ax + ay * ay + az * az)
-                if (mag in 0.4f..3.5f) {
-                    ax *= GRAVITY_MPS2
-                    ay *= GRAVITY_MPS2
-                    az *= GRAVITY_MPS2
-                }
-                val raw = ImuSample(
-                    sequence = seq,
-                    deviceTimestampMs = ts,
-                    receivedAtElapsedMs = nowElapsedMs,
-                    accelX = ax,
-                    accelY = ay,
-                    accelZ = az,
-                    gyroX = gyro.optDouble("x", 0.0).toFloat(),
-                    gyroY = gyro.optDouble("y", 0.0).toFloat(),
-                    gyroZ = gyro.optDouble("z", 0.0).toFloat(),
-                    sensorStatus = SensorHealthStatus.OK,
-                    provenance = DataProvenance.REAL_HARDWARE
-                )
-                synchronized(recentImuSamples) {
-                    if (recentImuSamples.size >= 25) recentImuSamples.pollFirst()
-                    recentImuSamples.addLast(raw)
-                }
-                imuFilter.update(raw)
-            } else {
-                null
-            }
-
-            val telemetry = DeviceTelemetry(
-                sequence = seq,
-                cameraActive = camReady,
-                tofReady = tofReady,
-                imuReady = imuReady,
-                wifiConnected = true,
-                batteryPercent = null,
-                batteryVoltageMv = null,
-                isCharging = null,
-                provenance = DataProvenance.REAL_HARDWARE
-            )
-
-            val connState = if (tofReady || imuReady || camReady) {
-                ConnectionState.LIVE
-            } else {
-                ConnectionState.DEGRADED
-            }
-            _connectionState.value = connState
-            _sensorData.value = SensorFrame(
-                tof = tofFrame,
-                imu = imuSample,
-                telemetry = telemetry,
-                connectionState = connState,
-                packetRateHz = measuredRateHz
-            )
-            return
+            imuFilter.update(rawImu)
+        } else {
+            null
         }
 
-        // Branch 2: Generic logical JSON format (`tof`, `imu`, `device`)
-        val tofObj = root.optJSONObject("tof")
-        val tofFrame = if (tofObj != null) {
-            val distArr = tofObj.optJSONArray("distance_mm")
-            val valArr = tofObj.optJSONArray("validity")
-            val distances = IntArray(64) { idx ->
-                distArr?.optInt(idx, TofFrame.INVALID_DISTANCE_MM) ?: TofFrame.INVALID_DISTANCE_MM
-            }
-            val validity = IntArray(64) { idx ->
-                valArr?.optInt(idx, 255) ?: 5
-            }
-            TofFrame(
-                sequence = seq,
-                deviceTimestampMs = ts,
-                receivedAtElapsedMs = nowElapsedMs,
-                distancesMm = distances,
-                validityFlags = validity,
-                sensorStatus = SensorHealthStatus.OK,
-                provenance = DataProvenance.REAL_HARDWARE
-            )
-        } else null
-
-        val imuObj = root.optJSONObject("imu")
-        val imuSample = if (imuObj != null) {
-            val raw = ImuSample(
-                sequence = seq,
-                deviceTimestampMs = ts,
-                receivedAtElapsedMs = nowElapsedMs,
-                accelX = imuObj.optDouble("accel_x", 0.0).toFloat(),
-                accelY = imuObj.optDouble("accel_y", 0.0).toFloat(),
-                accelZ = imuObj.optDouble("accel_z", 9.81).toFloat(),
-                gyroX = imuObj.optDouble("gyro_x", 0.0).toFloat(),
-                gyroY = imuObj.optDouble("gyro_y", 0.0).toFloat(),
-                gyroZ = imuObj.optDouble("gyro_z", 0.0).toFloat(),
-                sensorStatus = SensorHealthStatus.OK,
-                provenance = DataProvenance.REAL_HARDWARE
-            )
-            imuFilter.update(raw)
-        } else null
-
-        val devObj = root.optJSONObject("device")
-        val batteryPct = if (devObj != null && !devObj.isNull("battery_percent")) {
-            devObj.optInt("battery_percent")
-        } else null
+        val camActive = if (root.has("cameraReady")) root.optBoolean("cameraReady", true) else true
+        val tofWorking = tofFrame != null && (0 until 64).any {
+            tofFrame.validityFlags[it] == 5 && tofFrame.distancesMm[it] in TofFrame.MIN_VALID_MM..TofFrame.MAX_VALID_MM
+        }
 
         val telemetry = DeviceTelemetry(
             sequence = seq,
-            cameraActive = devObj?.optBoolean("camera_active", true) ?: true,
-            tofReady = tofFrame != null,
+            cameraActive = camActive,
+            tofReady = tofWorking,
             imuReady = imuSample != null,
             wifiConnected = true,
-            batteryPercent = batteryPct,
+            batteryPercent = null,
+            batteryVoltageMv = null,
+            isCharging = null,
             provenance = DataProvenance.REAL_HARDWARE
         )
 
-        _connectionState.value = ConnectionState.LIVE
+        val connState = when {
+            stagnantReading -> ConnectionState.STALE
+            tofWorking || imuSample != null -> ConnectionState.LIVE
+            else -> ConnectionState.DEGRADED
+        }
+
+        _connectionState.value = connState
         _sensorData.value = SensorFrame(
             tof = tofFrame,
             imu = imuSample,
             telemetry = telemetry,
-            connectionState = ConnectionState.LIVE,
+            connectionState = connState,
             packetRateHz = measuredRateHz
         )
+    }
+
+    private fun parseTofArray(
+        distArray: JSONArray?,
+        valArray: JSONArray?,
+        explicitReady: Boolean?,
+        stagnant: Boolean,
+        seq: Long,
+        ts: Long,
+        nowElapsedMs: Long
+    ): TofFrame? {
+        if (explicitReady == false) return null
+        if (distArray == null || distArray.length() != 64) return null
+
+        val distances = IntArray(64) { TofFrame.INVALID_DISTANCE_MM }
+        val validity = IntArray(64) { 255 }
+        var validZones = 0
+        for (i in 0 until 64) {
+            val d = distArray.optInt(i, -1)
+            val vFlag = valArray?.optInt(i, 5) ?: 5
+            if (vFlag == 5 && d in TofFrame.MIN_VALID_MM..TofFrame.MAX_VALID_MM) {
+                distances[i] = d
+                validity[i] = 5
+                validZones++
+            }
+        }
+        // Reject completely zero-filled / all-invalid frames as non-working sensor proof
+        if (validZones == 0 || stagnant) return null
+
+        return TofFrame(
+            sequence = seq,
+            deviceTimestampMs = ts,
+            receivedAtElapsedMs = nowElapsedMs,
+            distancesMm = distances,
+            validityFlags = validity,
+            sensorStatus = SensorHealthStatus.OK,
+            provenance = DataProvenance.REAL_HARDWARE
+        )
+    }
+
+    private fun parseImuFields(
+        root: JSONObject,
+        seq: Long,
+        ts: Long,
+        nowElapsedMs: Long
+    ): ImuSample? {
+        if (root.has("imuReady") && !root.optBoolean("imuReady", false)) return null
+
+        var ax: Float? = null
+        var ay: Float? = null
+        var az: Float? = null
+        var gx: Float? = null
+        var gy: Float? = null
+        var gz: Float? = null
+
+        when {
+            root.has("ax") && root.has("ay") && root.has("az") -> {
+                ax = optFiniteFloat(root, "ax")
+                ay = optFiniteFloat(root, "ay")
+                az = optFiniteFloat(root, "az")
+                gx = optFiniteFloat(root, "gx") ?: 0f
+                gy = optFiniteFloat(root, "gy") ?: 0f
+                gz = optFiniteFloat(root, "gz") ?: 0f
+            }
+            root.has("accelerometer") && root.has("gyroscope") -> {
+                val acc = root.optJSONObject("accelerometer")
+                val gyro = root.optJSONObject("gyroscope")
+                if (acc != null && gyro != null) {
+                    ax = optFiniteFloat(acc, "x")
+                    ay = optFiniteFloat(acc, "y")
+                    az = optFiniteFloat(acc, "z")
+                    gx = optFiniteFloat(gyro, "x")
+                    gy = optFiniteFloat(gyro, "y")
+                    gz = optFiniteFloat(gyro, "z")
+                }
+            }
+            root.has("imu") -> {
+                val imu = root.optJSONObject("imu")
+                if (imu != null) {
+                    ax = optFiniteFloat(imu, "accel_x")
+                    ay = optFiniteFloat(imu, "accel_y")
+                    az = optFiniteFloat(imu, "accel_z")
+                    gx = optFiniteFloat(imu, "gyro_x")
+                    gy = optFiniteFloat(imu, "gyro_y")
+                    gz = optFiniteFloat(imu, "gyro_z")
+                }
+            }
+        }
+
+        val fx = ax ?: return null
+        val fy = ay ?: return null
+        val fz = az ?: return null
+        val rgx = gx ?: return null
+        val rgy = gy ?: return null
+        val rgz = gz ?: return null
+
+        var finalAx = fx
+        var finalAy = fy
+        var finalAz = fz
+        val mag = sqrt(finalAx * finalAx + finalAy * finalAy + finalAz * finalAz)
+        if (mag in 0.4f..3.5f) {
+            finalAx *= GRAVITY_MPS2
+            finalAy *= GRAVITY_MPS2
+            finalAz *= GRAVITY_MPS2
+        }
+
+        return ImuSample(
+            sequence = seq,
+            deviceTimestampMs = ts,
+            receivedAtElapsedMs = nowElapsedMs,
+            accelX = finalAx,
+            accelY = finalAy,
+            accelZ = finalAz,
+            gyroX = rgx,
+            gyroY = rgy,
+            gyroZ = rgz,
+            sensorStatus = SensorHealthStatus.OK,
+            provenance = DataProvenance.REAL_HARDWARE
+        )
+    }
+
+    private fun optFiniteFloat(obj: JSONObject, key: String): Float? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val d = obj.optDouble(key, Double.NaN)
+        if (!d.isFinite()) return null
+        val f = d.toFloat()
+        return if (f.isFinite()) f else null
+    }
+
+    private fun isAllZeroImu(sample: ImuSample): Boolean {
+        val accelZero = abs(sample.accelX) < 1e-4f && abs(sample.accelY) < 1e-4f && abs(sample.accelZ) < 1e-4f
+        val gyroZero = abs(sample.gyroX) < 1e-4f && abs(sample.gyroY) < 1e-4f && abs(sample.gyroZ) < 1e-4f
+        return accelZero && gyroZero
     }
 
     private fun updateState(state: ConnectionState) {
@@ -529,21 +504,10 @@ class WifiSensorProvider @Inject constructor(
         _sensorData.update { it.copy(connectionState = state) }
     }
 
-    private fun emitLog(severity: LogSeverity, message: String) {
-        _serialLogs.tryEmit(
-            SerialLogEntry(
-                id = logCounter.getAndIncrement(),
-                timestampText = TimeUtils.formatHms(),
-                epochMs = System.currentTimeMillis(),
-                severity = severity,
-                message = message
-            )
-        )
-    }
-
     companion object {
-        const val DEFAULT_SENSOR_PORT = 82
-        const val DEFAULT_SENSOR_PATH = "/api/sensors"
+        private const val TAG = "WifiSensorProvider"
+        const val DEFAULT_SENSOR_PATH = "/sensors"
         private const val GRAVITY_MPS2 = 9.80665f
+        private const val STAGNANT_LIMIT = 25
     }
 }

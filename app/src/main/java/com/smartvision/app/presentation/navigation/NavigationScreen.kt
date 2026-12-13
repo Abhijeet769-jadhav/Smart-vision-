@@ -1,5 +1,8 @@
 package com.smartvision.app.presentation.navigation
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,13 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
-import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -40,26 +41,31 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.smartvision.app.domain.models.NavigationStatus
+import com.smartvision.app.audio.SpeechRecognitionState
 import com.smartvision.app.presentation.SmartVisionViewModel
 import com.smartvision.app.presentation.components.SectionHeading
 import com.smartvision.app.presentation.theme.SmartVisionColors
 import kotlin.math.roundToInt
 
 @Composable
-fun NavigationScreen(
-    viewModel: SmartVisionViewModel,
-    onOpenVoice: () -> Unit
-) {
+fun NavigationScreen(viewModel: SmartVisionViewModel) {
     val navState by viewModel.navigationState.collectAsStateWithLifecycle()
-    val pendingConfirm by viewModel.pendingConfirmation.collectAsStateWithLifecycle()
-    val recentDestinations by viewModel.recentDestinations.collectAsStateWithLifecycle()
     val isAssistanceActive by viewModel.isAssistanceActive.collectAsStateWithLifecycle()
+    val permissions by viewModel.permissions.collectAsStateWithLifecycle()
+    val speechState by viewModel.speechState.collectAsStateWithLifecycle()
+    val speechError by viewModel.speechError.collectAsStateWithLifecycle()
 
-    var queryText by remember { mutableStateOf("") }
+    var destinationText by remember { mutableStateOf("") }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshPermissions()
+        viewModel.refreshLocationAndNetwork()
+    }
 
     LaunchedEffect(Unit) {
-        viewModel.refreshLocation()
+        viewModel.refreshLocationAndNetwork()
     }
 
     Column(
@@ -69,179 +75,124 @@ fun NavigationScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SectionHeading("Google Maps Pedestrian Navigation")
+        SectionHeading("Walking Navigation")
 
-        // Fused Location Provider GPS Card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    val loc = navState.currentLocation
-                    Text(
-                        text = if (loc != null) {
-                            "GPS (${loc.provider}): ${"%.5f".format(loc.point.latitude)}, ${"%.5f".format(loc.point.longitude)}"
-                        } else {
-                            "Fused GPS: Waiting for location fix..."
-                        },
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Accuracy: ${loc?.accuracyMeters?.roundToInt()?.let { "$it m" } ?: "Unavailable"} | Internet: ${if (navState.internetAvailable) "Online" else "Unavailable"}",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                IconButton(
-                    onClick = { viewModel.refreshLocation() },
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .semantics { contentDescription = "Refresh Fused GPS location" }
-                ) {
-                    Icon(Icons.Default.MyLocation, contentDescription = null)
-                }
-            }
-        }
+        OutlinedTextField(
+            value = destinationText,
+            onValueChange = { destinationText = it },
+            label = { Text("Enter destination") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
 
-        // Destination Input + Voice Trigger
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        val listening = speechState == SpeechRecognitionState.LISTENING || speechState == SpeechRecognitionState.PROCESSING
+        OutlinedButton(
+            onClick = {
+                if (!permissions.microphoneGranted) {
+                    permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                } else if (listening) {
+                    viewModel.stopVoiceListening()
+                } else {
+                    viewModel.startVoiceListening { spokenDest ->
+                        destinationText = spokenDest
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp)
         ) {
-            OutlinedTextField(
-                value = queryText,
-                onValueChange = { queryText = it },
-                label = { Text("Enter destination for Google Maps") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedButton(
-                onClick = onOpenVoice,
-                modifier = Modifier.defaultMinSize(minHeight = 52.dp)
-            ) {
-                Icon(Icons.Default.Mic, contentDescription = "Speak destination")
-            }
+            Icon(Icons.Default.Mic, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(if (listening) "Listening for destination..." else "Speak Destination")
         }
 
         Button(
-            onClick = {
-                if (queryText.isNotBlank()) {
-                    viewModel.launchGoogleMapsDirect(queryText)
-                }
-            },
-            enabled = queryText.isNotBlank(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 54.dp)
+            onClick = { viewModel.startWalkingNavigation(destinationText) },
+            enabled = destinationText.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 56.dp)
         ) {
             Icon(Icons.Default.Navigation, contentDescription = null)
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Launch Google Maps Walking")
-        }
-
-        pendingConfirm?.let { candidate ->
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Confirm Google Maps Navigation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(candidate.name, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { viewModel.confirmAndLaunchGoogleMaps() },
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 50.dp)
-                        ) {
-                            Icon(Icons.Default.Navigation, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Launch Maps")
-                        }
-                        OutlinedButton(
-                            onClick = { viewModel.cancelConfirmation() },
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 50.dp)
-                        ) {
-                            Text("Cancel")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Active / Concurrent Guidance Summary Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Navigation Mode: Official Google Maps Walking Intent (Zero Paid APIs)",
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (navState.status == NavigationStatus.NAVIGATING) {
-                        "Active destination: ${navState.activeDestination.orEmpty()}"
-                    } else {
-                        "Enter or speak a destination to launch turn-by-turn walking guidance in Google Maps while SmartVision obstacle assistance stays active in the background."
-                    },
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                if (navState.status == NavigationStatus.NAVIGATING) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { viewModel.repeatNavigationInstruction() },
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Icon(Icons.Default.Replay, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Repeat")
-                        }
-                        Button(
-                            onClick = { viewModel.stopNavigation() },
-                            colors = ButtonDefaults.buttonColors(containerColor = SmartVisionColors.Critical),
-                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Icon(Icons.Default.Stop, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Clear")
-                        }
-                    }
-                }
-            }
+            Text("Start Walking Navigation")
         }
 
         OutlinedButton(
-            onClick = { viewModel.toggleWalkingAssistance() },
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 50.dp)
+            onClick = { viewModel.openGoogleMapsApp() },
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp)
         ) {
-            Text(
-                if (isAssistanceActive) "Obstacle Assistance: ACTIVE (Concurrent)"
-                else "Enable Concurrent Obstacle Assistance"
-            )
+            Icon(Icons.Default.Map, contentDescription = null)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Open Google Maps")
         }
 
-        if (recentDestinations.isNotEmpty()) {
-            SectionHeading("Recent Destinations")
-            recentDestinations.take(4).forEach { rec ->
-                Card(
-                    onClick = {
-                        queryText = rec.name
-                        viewModel.launchGoogleMapsDirect(rec.name)
-                    },
-                    modifier = Modifier.fillMaxWidth()
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Walking Assistance: ${if (isAssistanceActive) "Active (runs concurrently in background)" else "Inactive"}",
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text(rec.name, fontWeight = FontWeight.SemiBold)
-                        Text(rec.subtitle, style = MaterialTheme.typography.bodySmall)
+                    val loc = navState.currentLocation
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (loc != null) {
+                                "GPS: ${"%.5f".format(loc.point.latitude)}, ${"%.5f".format(loc.point.longitude)} (±${loc.accuracyMeters.roundToInt()}m)"
+                            } else if (!permissions.locationGranted) {
+                                "GPS permission required"
+                            } else {
+                                "GPS: Waiting for fix..."
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "Internet: ${if (navState.internetAvailable) "Online" else "Unavailable"}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (!permissions.locationGranted) {
+                                permLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
+                            } else {
+                                viewModel.refreshLocationAndNetwork()
+                            }
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics { contentDescription = "Refresh GPS location" }
+                    ) {
+                        Icon(Icons.Default.MyLocation, contentDescription = null)
                     }
                 }
             }
         }
 
-        navState.errorMessage?.let { err ->
-            Text(err, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+        val errMsg = navState.errorMessage ?: speechError
+        if (!errMsg.isNullOrBlank()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = SmartVisionColors.Critical.copy(alpha = 0.14f))
+            ) {
+                Text(
+                    text = errMsg,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        if (navState.nextInstruction.isNotBlank()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = navState.nextInstruction,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
         }
     }
 }

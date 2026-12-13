@@ -154,7 +154,7 @@ class ObstacleAnalyzer @Inject constructor() {
                 val priority = when (risk) {
                     ObstacleRiskLevel.CRITICAL -> AudioPriority.P0_CRITICAL
                     ObstacleRiskLevel.WARNING -> AudioPriority.P1_OBSTACLE_WARNING
-                    ObstacleRiskLevel.AWARENESS -> AudioPriority.P3_OBJECT_AWARENESS
+                    ObstacleRiskLevel.AWARENESS -> AudioPriority.P4_STATUS
                     ObstacleRiskLevel.NONE -> AudioPriority.P4_STATUS
                 }
 
@@ -210,7 +210,7 @@ class ObstacleAnalyzer @Inject constructor() {
             distanceMm = null,
             distanceReliable = false,
             spokenMessage = msg,
-            priority = if (fastApproach) AudioPriority.P1_OBSTACLE_WARNING else AudioPriority.P3_OBJECT_AWARENESS,
+            priority = if (fastApproach) AudioPriority.P1_OBSTACLE_WARNING else AudioPriority.P4_STATUS,
             sourceProvenance = cameraProvenance,
             timestampElapsedMs = nowElapsedMs
         )

@@ -1,7 +1,5 @@
-# Keep LiteRT / TensorFlow Lite / GPU delegates, sherpa-onnx JNI, Play Services, & Retrofit/Gson models
+# Keep LiteRT / TensorFlow Lite / GPU delegates and SmartVision domain/data models
 -keepattributes Signature, *Annotation*, InnerClasses, EnclosingMethod
--keep class com.k2fsa.sherpa.onnx.** { *; }
--dontwarn com.k2fsa.sherpa.onnx.**
 -keep class org.tensorflow.lite.** { *; }
 -keep class com.google.ai.edge.litert.** { *; }
 -dontwarn org.tensorflow.lite.**

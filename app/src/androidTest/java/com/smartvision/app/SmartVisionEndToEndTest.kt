@@ -18,50 +18,56 @@ class SmartVisionEndToEndTest {
     @get:Rule
     val rule = createAndroidComposeRule<MainActivity>()
 
-    private fun navigatePastOnboarding() {
-        rule.waitUntil(timeoutMillis = 6_000L) {
-            rule.onAllNodesWithText("Continue to SmartVision").fetchSemanticsNodes().isNotEmpty() ||
-                rule.onAllNodesWithText("START ASSISTANCE").fetchSemanticsNodes().isNotEmpty()
-        }
-        if (rule.onAllNodesWithText("Continue to SmartVision").fetchSemanticsNodes().isNotEmpty()) {
-            rule.onNodeWithText("Continue to SmartVision").performScrollTo().performClick()
-        }
-        rule.waitUntil(timeoutMillis = 4_000L) {
-            rule.onAllNodesWithText("START ASSISTANCE").fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
     @Test
-    fun onboardingToHomeSettingsAndAboutFlow() {
-        navigatePastOnboarding()
+    fun fourPrimaryTabsAndAboutNavigationShowRealDisconnectedStates() {
+        rule.waitUntil(timeoutMillis = 8_000L) {
+            rule.onAllNodesWithText("Start Assistance").fetchSemanticsNodes().isNotEmpty()
+        }
 
-        rule.onNodeWithText("SmartVision").assertIsDisplayed()
+        // Screen 1: Home
         rule.onNodeWithText(
             "SmartVision glasses are not connected. Connect your device to start environmental assistance."
         ).assertIsDisplayed()
-        rule.onNodeWithText("START NAVIGATION").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithContentDescription("Open Settings").performClick()
+        rule.onNodeWithText("Start Assistance").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Navigate. Pedestrian walking directions in Google Maps")
+            .performScrollTo()
+            .assertIsDisplayed()
+        rule.onNodeWithText("Voice Command").performScrollTo().assertIsDisplayed()
 
-        rule.waitUntil(timeoutMillis = 3_000L) {
-            rule.onAllNodesWithText("Accessibility & Display").fetchSemanticsNodes().isNotEmpty()
+        // Screen 2: Devices via Connect Glasses action
+        rule.onNodeWithText("Connect Glasses").performScrollTo().performClick()
+        rule.waitUntil(timeoutMillis = 5_000L) {
+            rule.onAllNodesWithText("SmartVision Glasses (Wi-Fi)").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("Accessibility & Display").assertIsDisplayed()
-        rule.onNodeWithText("About SmartVision").performScrollTo().performClick()
+        rule.onNodeWithText("192.168.55.21").assertIsDisplayed()
+        rule.onNodeWithText("Open Android Bluetooth Settings").performScrollTo().assertIsDisplayed()
 
-        rule.waitUntil(timeoutMillis = 3_000L) {
-            rule.onAllNodesWithText("Empowering Independent Mobility Through Intelligent Vision.").fetchSemanticsNodes().isNotEmpty()
+        // Screen 3: Navigate tab
+        rule.onNodeWithText("Navigate").performClick()
+        rule.waitUntil(timeoutMillis = 5_000L) {
+            rule.onAllNodesWithText("Walking Navigation").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Open Google Maps").performScrollTo().assertIsDisplayed()
+
+        // Screen 4: Hardware Test tab
+        rule.onNodeWithText("Test").performClick()
+        rule.waitUntil(timeoutMillis = 5_000L) {
+            rule.onAllNodesWithText("Run All Tests").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Run All Tests").performScrollTo().assertIsDisplayed()
+
+        // Toolbar About SmartVision -> Back
+        rule.onNodeWithContentDescription("About SmartVision").performClick()
+        rule.waitUntil(timeoutMillis = 5_000L) {
+            rule.onAllNodesWithText("Empowering Independent Mobility Through Intelligent Vision.")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         rule.onNodeWithText("Empowering Independent Mobility Through Intelligent Vision.").assertIsDisplayed()
-    }
+        rule.onNodeWithContentDescription("Back").performClick()
 
-    @Test
-    fun devicesAndCameraShowRealDisconnectedStatesWithoutFakeData() {
-        navigatePastOnboarding()
-
-        rule.onNodeWithText("CONNECT GLASSES").performScrollTo().performClick()
-        rule.waitUntil(timeoutMillis = 3_000L) {
-            rule.onAllNodesWithText("Scan for Devices").fetchSemanticsNodes().isNotEmpty()
+        rule.waitUntil(timeoutMillis = 5_000L) {
+            rule.onAllNodesWithText("Run All Tests").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("Scan for Devices").assertIsDisplayed()
     }
 }

@@ -43,7 +43,7 @@ class AlertManager @Inject constructor(
         AudioPriority.P0_CRITICAL -> 2_500L
         AudioPriority.P1_OBSTACLE_WARNING -> 3_500L
         AudioPriority.P2_NAVIGATION -> 10_000L
-        AudioPriority.P3_OBJECT_AWARENESS -> 4_000L
+        AudioPriority.P3_VOICE_RESPONSE -> 4_000L
         AudioPriority.P4_STATUS -> 6_000L
     }
 }

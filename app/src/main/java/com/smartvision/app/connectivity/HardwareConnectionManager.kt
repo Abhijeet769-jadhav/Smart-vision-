@@ -5,24 +5,18 @@ import com.smartvision.app.core.config.OperatingHardwareMode
 import com.smartvision.app.domain.models.CameraFrame
 import com.smartvision.app.domain.models.CameraMetrics
 import com.smartvision.app.domain.models.ConnectionState
-import com.smartvision.app.domain.models.DiagnosticCommand
-import com.smartvision.app.domain.models.DiagnosticCommandResponse
 import com.smartvision.app.domain.models.SensorFrame
-import com.smartvision.app.domain.models.SerialLogEntry
 import com.smartvision.app.domain.repositories.CameraFrameProvider
-import com.smartvision.app.domain.repositories.DiagnosticTransportProvider
 import com.smartvision.app.domain.repositories.DiscoveredGlassesDevice
 import com.smartvision.app.domain.repositories.SensorDataProvider
 import com.smartvision.app.domain.repositories.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -34,34 +28,21 @@ import javax.inject.Singleton
  * are not active. Never fabricates or simulates ToF/IMU readings.
  */
 @Singleton
-class UnavailableSensorProvider @Inject constructor() : SensorDataProvider, DiagnosticTransportProvider {
+class UnavailableSensorProvider @Inject constructor() : SensorDataProvider {
     override val sensorData: StateFlow<SensorFrame> = MutableStateFlow(SensorFrame(connectionState = ConnectionState.DISCONNECTED))
     override val discoveredDevices: StateFlow<List<DiscoveredGlassesDevice>> = MutableStateFlow(emptyList())
     override val isScanning: StateFlow<Boolean> = MutableStateFlow(false)
-    override val serialLogs: Flow<SerialLogEntry> = emptyFlow()
-    override val connectionState: StateFlow<ConnectionState> = MutableStateFlow(ConnectionState.DISCONNECTED)
-    override val supportedCommands: StateFlow<Set<DiagnosticCommand>> = MutableStateFlow(emptySet())
 
     override suspend fun startScan() {}
     override suspend fun stopScan() {}
     override suspend fun connect(deviceAddress: String?) {}
     override suspend fun disconnect() {}
     override suspend fun reconnect() {}
-
-    override suspend fun sendCommand(command: DiagnosticCommand): DiagnosticCommandResponse =
-        DiagnosticCommandResponse(
-            requestId = 0,
-            command = command.commandName,
-            status = "NOT_CONNECTED",
-            code = 6,
-            latencyMs = 0L,
-            payloadJson = "{\"error\":\"External hardware unavailable in Phone Camera Only mode\"}"
-        )
 }
 
 /**
- * Coordinates the active Wi-Fi glasses & smartphone CameraX providers.
- * Glasses communicate exclusively over Wi-Fi HTTP/MJPEG (:81/:82); BLE glasses connectivity is removed.
+ * Single source of truth coordinating Wi-Fi glasses (:81/stream, /sensors) and
+ * diagnostic Smartphone CameraX fallback. Never auto-connects on startup.
  */
 @Singleton
 class HardwareConnectionManager @Inject constructor(
@@ -83,7 +64,7 @@ class HardwareConnectionManager @Inject constructor(
             settingsRepository.settings.collect { s ->
                 val previousMode = _currentMode.value
                 latestSettings = s
-                wifiSensorProvider.setBaseUrlFromCameraUrl(s.esp32CameraUrl)
+                wifiSensorProvider.setHost(s.esp32Host)
                 wifiSensorProvider.setMadgwickBeta(s.calibration.madgwickBeta)
                 _currentMode.value = s.hardwareMode
                 if (previousMode != s.hardwareMode) {
@@ -101,11 +82,6 @@ class HardwareConnectionManager @Inject constructor(
     private fun activeCameraProvider(mode: OperatingHardwareMode): CameraFrameProvider = when (mode) {
         OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiCameraManager
         OperatingHardwareMode.PHONE_CAMERA_ONLY -> phoneCameraProvider
-    }
-
-    private fun activeDiagnosticProvider(mode: OperatingHardwareMode): DiagnosticTransportProvider = when (mode) {
-        OperatingHardwareMode.REAL_HARDWARE_WIFI -> wifiSensorProvider
-        OperatingHardwareMode.PHONE_CAMERA_ONLY -> unavailableSensorProvider
     }
 
     @Suppress("OPT_IN_USAGE")
@@ -133,23 +109,32 @@ class HardwareConnectionManager @Inject constructor(
         .flatMapLatest { activeCameraProvider(it).metrics }
         .stateIn(scope, SharingStarted.Eagerly, CameraMetrics())
 
-    @Suppress("OPT_IN_USAGE")
-    val diagnosticConnectionState: StateFlow<ConnectionState> = _currentMode
-        .flatMapLatest { activeDiagnosticProvider(it).connectionState }
-        .stateIn(scope, SharingStarted.Eagerly, ConnectionState.DISCONNECTED)
-
-    @Suppress("OPT_IN_USAGE")
-    val serialLogs: Flow<SerialLogEntry> = _currentMode
-        .flatMapLatest { activeDiagnosticProvider(it).serialLogs }
+    val sensorLastError: StateFlow<String?> = wifiSensorProvider.lastError
 
     suspend fun startGlassesScan() = activeSensorProvider(_currentMode.value).startScan()
     suspend fun stopGlassesScan() = activeSensorProvider(_currentMode.value).stopScan()
-    suspend fun connectGlasses(address: String? = null) = activeSensorProvider(_currentMode.value).connect(address)
-    suspend fun disconnectGlasses() = activeSensorProvider(_currentMode.value).disconnect()
-    suspend fun reconnectGlasses() = activeSensorProvider(_currentMode.value).reconnect()
+
+    suspend fun connectGlasses(address: String? = null) {
+        val targetHost = address?.takeIf { it.isNotBlank() } ?: latestSettings.esp32Host
+        activeSensorProvider(_currentMode.value).connect(targetHost)
+    }
+
+    suspend fun disconnectGlasses() {
+        activeSensorProvider(_currentMode.value).disconnect()
+        wifiCameraManager.stopStream()
+    }
+
+    suspend fun reconnectGlasses() {
+        disconnectGlasses()
+        connectGlasses()
+    }
+
+    suspend fun probeEsp32Host(host: String = latestSettings.esp32Host): Boolean =
+        wifiSensorProvider.probeOnce(host)
 
     suspend fun startCameraStream() {
-        activeCameraProvider(_currentMode.value).startStream(latestSettings.esp32CameraUrl)
+        val url = AppSettings.buildStreamUrl(latestSettings.esp32Host)
+        activeCameraProvider(_currentMode.value).startStream(url)
     }
 
     suspend fun stopCameraStream() {
@@ -158,9 +143,6 @@ class HardwareConnectionManager @Inject constructor(
 
     suspend fun captureTestFrame(): CameraFrame? =
         activeCameraProvider(_currentMode.value).captureSingleFrame()
-
-    suspend fun sendDiagnosticCommand(command: DiagnosticCommand): DiagnosticCommandResponse =
-        activeDiagnosticProvider(_currentMode.value).sendCommand(command)
 
     fun zeroImuReference() {
         if (_currentMode.value == OperatingHardwareMode.REAL_HARDWARE_WIFI) {

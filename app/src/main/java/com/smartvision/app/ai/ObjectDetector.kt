@@ -64,10 +64,11 @@ class ObjectDetector @Inject constructor(
     private var fpsCount = 0
 
     @Synchronized
-    fun initialize(targetInputSize: Int = 416, preferGpu: Boolean = true): AiModelStatus {
+    fun initialize(targetInputSize: Int = 320, preferGpu: Boolean = false): AiModelStatus {
+        activeInstance = this
         val normalizedSize = when (targetInputSize) {
             320, 416, 640 -> targetInputSize
-            else -> 416
+            else -> 320
         }
         if (interpreter != null && configuredResolution == normalizedSize && configuredGpu == preferGpu) {
             return AiModelStatus.READY
@@ -269,10 +270,9 @@ class ObjectDetector @Inject constructor(
     private fun resolveModelAssetPath(resolution: Int): String? {
         val candidates = listOf(
             assetForResolution(resolution),
-            MODEL_416_ASSET_PATH,
             MODEL_320_ASSET_PATH,
-            MODEL_640_ASSET_PATH,
-            LEGACY_MODEL_ASSET_PATH
+            MODEL_416_ASSET_PATH,
+            MODEL_640_ASSET_PATH
         ).distinct()
         return candidates.firstOrNull { path ->
             runCatching { context.assets.openFd(path).close(); true }.getOrDefault(false)
@@ -280,9 +280,9 @@ class ObjectDetector @Inject constructor(
     }
 
     private fun assetForResolution(resolution: Int): String = when (resolution) {
-        320 -> MODEL_320_ASSET_PATH
+        416 -> MODEL_416_ASSET_PATH
         640 -> MODEL_640_ASSET_PATH
-        else -> MODEL_416_ASSET_PATH
+        else -> MODEL_320_ASSET_PATH
     }
 
     private fun loadLabels(): List<String> = runCatching {
@@ -313,8 +313,14 @@ class ObjectDetector @Inject constructor(
         const val MODEL_320_ASSET_PATH = "models/yolo26n_320_int8.tflite"
         const val MODEL_416_ASSET_PATH = "models/yolo26n_416_int8.tflite"
         const val MODEL_640_ASSET_PATH = "models/yolo26n_640_int8.tflite"
-        const val DEFAULT_MODEL_ASSET_PATH = MODEL_416_ASSET_PATH
-        private const val LEGACY_MODEL_ASSET_PATH = "models/yolov8n.tflite"
+        const val DEFAULT_MODEL_ASSET_PATH = MODEL_320_ASSET_PATH
         const val LABELS_ASSET_PATH = "labels/coco_labels.txt"
+
+        @Volatile
+        private var activeInstance: ObjectDetector? = null
+
+        fun releaseActiveInstance() {
+            activeInstance?.close()
+        }
     }
 }

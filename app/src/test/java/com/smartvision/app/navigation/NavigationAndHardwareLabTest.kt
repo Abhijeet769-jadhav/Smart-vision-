@@ -2,28 +2,23 @@ package com.smartvision.app.navigation
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.smartvision.app.connectivity.WifiSensorProvider
 import com.smartvision.app.core.config.PerformanceProfileMode
 import com.smartvision.app.core.network.LocalNetworkGuard
 import com.smartvision.app.core.performance.PerformanceProfileManager
-import com.smartvision.app.connectivity.WifiSensorProvider
 import com.smartvision.app.data.repositories.SettingsRepositoryImpl
 import com.smartvision.app.domain.models.ComponentTestResult
 import com.smartvision.app.domain.models.ComponentTestStatus
 import com.smartvision.app.domain.models.ConnectionState
-import com.smartvision.app.domain.models.DiagnosticCommand
 import com.smartvision.app.domain.models.GeoPoint
 import com.smartvision.app.domain.models.HardwareSelfTestReport
 import com.smartvision.app.domain.models.VoiceIntentType
-import com.smartvision.app.guidance.ActionPreconditionContext
-import com.smartvision.app.guidance.ConversationContextManager
-import com.smartvision.app.guidance.ValidatedActionRegistry
 import com.smartvision.app.guidance.VoiceIntentParser
 import com.smartvision.app.hardwarelab.DiagnosticReportExporter
 import com.smartvision.app.hardwarelab.ReportExportFormat
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,63 +30,29 @@ import org.robolectric.annotation.Config
 class NavigationAndHardwareLabTest {
 
     @Test
-    fun hybridNlpParsesExactAndFuzzyVoiceCommandsDeterministically() {
+    fun parsesAllEssentialVoiceCommandsDeterministically() {
         val parser = VoiceIntentParser()
 
-        assertEquals(VoiceIntentType.START_WALKING_ASSISTANCE, parser.parse("Start walking assistance").intent)
-        assertEquals(VoiceIntentType.STOP_WALKING_ASSISTANCE, parser.parse("Stop walking assistance").intent)
+        assertEquals(VoiceIntentType.START_ASSISTANCE, parser.parse("Start assistance").intent)
+        assertEquals(VoiceIntentType.STOP_ASSISTANCE, parser.parse("Stop assistance").intent)
 
-        val nav1 = parser.parse("Hey Smart Glasses, take me to College Library")
-        assertEquals(VoiceIntentType.START_NAVIGATION, nav1.intent)
+        val nav1 = parser.parse("Navigate to College Library")
+        assertEquals(VoiceIntentType.NAVIGATE_TO, nav1.intent)
         assertEquals("College library", nav1.destination)
 
-        val gmaps = parser.parse("Open Google Maps to Central Station")
-        assertEquals(VoiceIntentType.OPEN_GOOGLE_MAPS, gmaps.intent)
-        assertEquals("Central station", gmaps.destination)
+        val nav2 = parser.parse("Open Google Maps to Central Station")
+        assertEquals(VoiceIntentType.NAVIGATE_TO, nav2.intent)
+        assertEquals("Central station", nav2.destination)
 
-        val prof = parser.parse("Switch to Lite mode")
-        assertEquals(VoiceIntentType.SET_PROFILE, prof.intent)
-        assertEquals("LITE", prof.slots["profile"])
-
-        // Fuzzy Hybrid NLP recovery on slightly noisy transcript
-        val fuzzy = parser.parse("open googl maps")
-        assertEquals(VoiceIntentType.OPEN_GOOGLE_MAPS, fuzzy.intent)
-        assertEquals("hybrid_fuzzy", fuzzy.parserSource)
-
-        assertEquals(VoiceIntentType.WHERE_AM_I, parser.parse("Where am I?").intent)
-        assertEquals(VoiceIntentType.REPEAT_INSTRUCTION, parser.parse("Repeat instruction").intent)
-        assertEquals(VoiceIntentType.HOW_FAR_DESTINATION, parser.parse("How far is my destination?").intent)
-        assertEquals(VoiceIntentType.WHAT_IS_AHEAD, parser.parse("What is ahead?").intent)
-        assertEquals(VoiceIntentType.STOP_NAVIGATION, parser.parse("Stop navigation").intent)
-        assertEquals(VoiceIntentType.CANCEL, parser.parse("Cancel").intent)
-        assertEquals(VoiceIntentType.CONFIRM_YES, parser.parse("Yes").intent)
-        assertEquals(VoiceIntentType.CONFIRM_NO, parser.parse("No").intent)
         assertEquals(VoiceIntentType.CONNECT_GLASSES, parser.parse("Connect glasses").intent)
-        assertEquals(VoiceIntentType.CHECK_DEVICE_STATUS, parser.parse("Check device status").intent)
-        assertEquals(VoiceIntentType.CHECK_BATTERY, parser.parse("Check battery").intent)
-    }
-
-    @Test
-    fun conversationContextAndActionRegistryValidatePreconditions() {
-        val ctxMgr = ConversationContextManager()
-        val parser = VoiceIntentParser()
-        val registry = ValidatedActionRegistry()
-
-        ctxMgr.recordDestinationFocus("Main Gate", awaitingConfirmation = true, nowElapsedMs = 1_000L)
-        val bareMaps = parser.parse("Open Google Maps")
-        val resolved = ctxMgr.resolveWithContext(bareMaps, nowElapsedMs = 5_000L)
-        assertEquals("Main Gate", resolved.destination)
-
-        // Precondition check: deny START_WALKING_ASSISTANCE when Wi-Fi glasses disconnected
-        val blocked = registry.validate(
-            parser.parse("Start walking assistance"),
-            ActionPreconditionContext(
-                locationPermissionGranted = true,
-                hasGlassesOrPhoneCameraReady = false,
-                hasPendingDestinationConfirmation = false
-            )
-        )
-        assertFalse(blocked?.accepted ?: true)
+        assertEquals(VoiceIntentType.DISCONNECT_GLASSES, parser.parse("Disconnect glasses").intent)
+        assertEquals(VoiceIntentType.CONNECT_EARBUDS, parser.parse("Connect earbuds").intent)
+        assertEquals(VoiceIntentType.DISCONNECT_EARBUDS, parser.parse("Disconnect earbuds").intent)
+        assertEquals(VoiceIntentType.VOLUME_UP, parser.parse("Volume up").intent)
+        assertEquals(VoiceIntentType.VOLUME_DOWN, parser.parse("Volume down").intent)
+        assertEquals(VoiceIntentType.REPEAT_LAST_ALERT, parser.parse("Repeat last alert").intent)
+        assertEquals(VoiceIntentType.CONNECTION_STATUS, parser.parse("Connection status").intent)
+        assertEquals(VoiceIntentType.CANCEL, parser.parse("Cancel").intent)
     }
 
     @Test
@@ -112,11 +73,26 @@ class NavigationAndHardwareLabTest {
     }
 
     @Test
-    fun adaptivePerformanceProfilesRespondToRamAndThermalApi() {
+    fun adaptivePerformanceUses320pBaselineAndRespondsToThermalApi() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val mgr = PerformanceProfileManager(ctx, SettingsRepositoryImpl(ctx))
 
-        // 4GB phone + nominal thermal -> LITE/BALANCED; >=8GB 8-core -> PERFORMANCE 640p GPU
+        // Mid-range 4GB 4-core phone -> 320p LITE CPU baseline
+        val baseline4Gb = mgr.resolveForInputs(
+            requested = PerformanceProfileMode.AUTO,
+            preferGpu = false,
+            thermalStatus = 0,
+            totalRamMb = 4_096L,
+            availableRamMb = 2_000L,
+            batteryPercent = 80,
+            isCharging = false,
+            cpuCores = 4
+        )
+        assertEquals(PerformanceProfileMode.LITE, baseline4Gb.effectiveTier)
+        assertEquals(320, baseline4Gb.targetInputSize)
+        assertFalse(baseline4Gb.allowGpuDelegate)
+
+        // Flagship >=8GB 8-core -> scales up cleanly
         val perfHigh = mgr.resolveForInputs(
             requested = PerformanceProfileMode.AUTO,
             preferGpu = true,
@@ -131,7 +107,7 @@ class NavigationAndHardwareLabTest {
         assertEquals(640, perfHigh.targetInputSize)
         assertTrue(perfHigh.allowGpuDelegate)
 
-        // Thermal severe forces LITE 320p + throttled interval + CPU fallback
+        // Severe thermal throttling forces LITE 320p CPU fallback
         val perfThermal = mgr.resolveForInputs(
             requested = PerformanceProfileMode.PERFORMANCE,
             preferGpu = true,
@@ -149,14 +125,10 @@ class NavigationAndHardwareLabTest {
     }
 
     @Test
-    fun enforcesLocalCleartextOnlyAndDiagnosticAllowlist() {
-        assertTrue(LocalNetworkGuard.isAllowedCleartextHost("192.168.4.1"))
+    fun enforcesLocalCleartextOnlyGuard() {
+        assertTrue(LocalNetworkGuard.isAllowedCleartextHost("192.168.55.21"))
         assertTrue(LocalNetworkGuard.isAllowedCleartextHost("10.0.0.5"))
         assertFalse(LocalNetworkGuard.isAllowedCleartextHost("api.openrouteservice.org"))
-
-        assertEquals(DiagnosticCommand.PING, DiagnosticCommand.fromInput(" ping "))
-        assertNull(DiagnosticCommand.fromInput("FLASH_FIRMWARE"))
-        assertNull(DiagnosticCommand.fromInput("rm -rf /"))
     }
 
     @Test
@@ -164,25 +136,23 @@ class NavigationAndHardwareLabTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val exporter = DiagnosticReportExporter(ctx)
         val report = HardwareSelfTestReport(
-            generatedAtIso = "2026-12-11T10:00:00Z",
-            testModeLabel = "SmartVision Glasses (Wi-Fi :81/:82)",
-            firmwareVersion = "1.0.0",
+            generatedAtIso = "2026-12-13T10:00:00Z",
+            testModeLabel = "ESP32 Wi-Fi (192.168.55.21)",
             results = listOf(
-                ComponentTestResult("VL53L5CX ToF", ComponentTestStatus.PASS, details = "Valid=64/64")
+                ComponentTestResult("VL53L5CX ToF", ComponentTestStatus.WORKING, details = "Nearest=780 mm")
             ),
             packetRateHz = 10.0f,
-            packetLossPercent = 0.0f,
             cameraFps = 8.0f,
             cameraResolution = "320x240",
-            knownLimitations = listOf("Bench verification")
+            knownLimitations = listOf("Physical hardware bench check pending")
         )
         val txt = exporter.formatReport(report, ReportExportFormat.TXT)
         val csv = exporter.formatReport(report, ReportExportFormat.CSV)
         val json = exporter.formatReport(report, ReportExportFormat.JSON)
 
-        assertTrue(txt.contains("VL53L5CX ToF: Passed"))
+        assertTrue(txt.contains("VL53L5CX ToF: Working"))
         assertTrue(csv.contains("VL53L5CX ToF"))
-        assertTrue(json.contains("\"firmware_version\": \"1.0.0\""))
+        assertTrue(json.contains("\"camera_resolution\": \"320x240\""))
         assertFalse(json.contains("latitude"))
     }
 

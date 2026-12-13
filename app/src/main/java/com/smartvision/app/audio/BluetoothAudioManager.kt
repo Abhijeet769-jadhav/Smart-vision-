@@ -1,12 +1,14 @@
 package com.smartvision.app.audio
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.provider.Settings
 import com.smartvision.app.domain.models.AudioDeviceStatus
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -153,6 +155,21 @@ class BluetoothAudioManager @Inject constructor(
     fun setTtsReady(ready: Boolean) {
         _status.value = _status.value.copy(ttsReady = ready)
     }
+
+    fun adjustVolume(increase: Boolean) {
+        val dir = if (increase) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        runCatching {
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
+        }
+    }
+
+    fun openBluetoothSettings(): Boolean = runCatching {
+        val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
 
     private fun isBluetoothAudioType(type: Int): Boolean {
         if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {

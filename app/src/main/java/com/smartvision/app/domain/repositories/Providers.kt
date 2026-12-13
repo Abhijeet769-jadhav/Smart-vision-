@@ -1,21 +1,11 @@
 package com.smartvision.app.domain.repositories
 
 import com.smartvision.app.core.config.AppSettings
-import com.smartvision.app.core.config.AppThemeMode
 import com.smartvision.app.core.config.CameraToTofCalibration
-import com.smartvision.app.core.config.DistanceThresholdsCm
 import com.smartvision.app.core.config.OperatingHardwareMode
-import com.smartvision.app.core.config.PerformanceProfileMode
-import com.smartvision.app.core.config.WarningVerbosity
-import com.smartvision.app.core.config.WifiTopologyMode
 import com.smartvision.app.domain.models.CameraFrame
 import com.smartvision.app.domain.models.CameraMetrics
-import com.smartvision.app.domain.models.ConnectionState
-import com.smartvision.app.domain.models.DiagnosticCommand
-import com.smartvision.app.domain.models.DiagnosticCommandResponse
 import com.smartvision.app.domain.models.SensorFrame
-import com.smartvision.app.domain.models.SerialLogEntry
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 data class DiscoveredGlassesDevice(
@@ -46,36 +36,9 @@ interface CameraFrameProvider {
     suspend fun captureSingleFrame(): CameraFrame?
 }
 
-interface DiagnosticTransportProvider {
-    val serialLogs: Flow<SerialLogEntry>
-    val connectionState: StateFlow<ConnectionState>
-    val supportedCommands: StateFlow<Set<DiagnosticCommand>>
-
-    suspend fun sendCommand(command: DiagnosticCommand): DiagnosticCommandResponse
-}
-
 interface SettingsRepository {
-    val settings: Flow<AppSettings>
-
+    val settings: StateFlow<AppSettings>
     suspend fun setHardwareMode(mode: OperatingHardwareMode)
-    suspend fun setEsp32CameraUrl(url: String)
-    suspend fun setWifiTopology(topology: WifiTopologyMode)
-    suspend fun setLanguageCode(code: String)
-    suspend fun setTtsSpeechRate(rate: Float)
-    suspend fun setTtsSpeechPitch(pitch: Float)
-    suspend fun setWarningVerbosity(verbosity: WarningVerbosity)
-    suspend fun setHapticFeedback(enabled: Boolean)
-    suspend fun setHandsFreeWakeWord(enabled: Boolean)
-    suspend fun setDetectionConfidence(threshold: Float)
-    suspend fun setDistanceThresholds(thresholds: DistanceThresholdsCm)
-    suspend fun setAlertCooldownMs(cooldownMs: Long)
-    suspend fun setThemeMode(mode: AppThemeMode)
-    suspend fun setHighContrast(enabled: Boolean)
-    suspend fun setLargeTypography(enabled: Boolean)
-    suspend fun setReducedMotion(enabled: Boolean)
-    suspend fun setDeveloperMode(enabled: Boolean)
-    suspend fun setOnboardingCompleted(completed: Boolean)
-    suspend fun setPerformanceProfile(profile: PerformanceProfileMode)
-    suspend fun setPreferGpuAcceleration(enabled: Boolean)
+    suspend fun setEsp32Ip(hostOrUrl: String)
     suspend fun setCalibration(calibration: CameraToTofCalibration)
 }

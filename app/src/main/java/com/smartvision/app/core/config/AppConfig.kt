@@ -2,23 +2,12 @@ package com.smartvision.app.core.config
 
 /**
  * Runtime configuration and user preferences defaults for SmartVision.
- * Glasses communicate strictly over Wi-Fi; Bluetooth is retained for earbuds audio/microphone only.
+ * Glasses communicate over Wi-Fi (camera :81/stream, sensors /sensors);
+ * Bluetooth is used exclusively by the smartphone for earbuds audio/microphone.
  */
 enum class OperatingHardwareMode(val label: String) {
-    REAL_HARDWARE_WIFI("SmartVision Glasses (Wi-Fi :81/:82)"),
-    PHONE_CAMERA_ONLY("Phone CameraX (Local AI Only)")
-}
-
-enum class WifiTopologyMode(val label: String) {
-    ESP32_SOFT_AP("ESP32 Access Point (192.168.4.1)"),
-    SMARTPHONE_HOTSPOT("Smartphone Hotspot"),
-    SHARED_WIFI("Shared Local Wi-Fi")
-}
-
-enum class AppThemeMode {
-    SYSTEM,
-    LIGHT,
-    DARK
+    REAL_HARDWARE_WIFI("SmartVision Glasses (Wi-Fi)"),
+    PHONE_CAMERA_ONLY("Phone Camera (Diagnostic Only)")
 }
 
 enum class WarningVerbosity(val label: String) {
@@ -28,9 +17,9 @@ enum class WarningVerbosity(val label: String) {
 
 enum class PerformanceProfileMode(val label: String) {
     AUTO("Automatic (Adaptive)"),
-    LITE("Lite (320p, Power Saver)"),
-    BALANCED("Balanced (416p, Standard)"),
-    PERFORMANCE("Performance (640p, High Detail)")
+    LITE("Lite (320p)"),
+    BALANCED("Balanced (416p)"),
+    PERFORMANCE("Performance (640p)")
 }
 
 data class DistanceThresholdsCm(
@@ -62,33 +51,45 @@ data class CameraToTofCalibration(
 
 data class AppSettings(
     val hardwareMode: OperatingHardwareMode = OperatingHardwareMode.REAL_HARDWARE_WIFI,
+    val esp32Host: String = DEFAULT_ESP32_IP,
     val esp32CameraUrl: String = DEFAULT_ESP32_STREAM_URL,
-    val esp32CaptureUrl: String = DEFAULT_ESP32_CAPTURE_URL,
-    val wifiTopology: WifiTopologyMode = WifiTopologyMode.SHARED_WIFI,
-    val languageCode: String = "en",
+    val esp32SensorUrl: String = DEFAULT_ESP32_SENSOR_URL,
     val ttsSpeechRate: Float = 1.0f,
     val ttsSpeechPitch: Float = 1.0f,
-    val warningVerbosity: WarningVerbosity = WarningVerbosity.DETAILED,
-    val hapticFeedbackEnabled: Boolean = true,
-    val handsFreeWakeWordEnabled: Boolean = true,
+    val warningVerbosity: WarningVerbosity = WarningVerbosity.CONCISE,
     val detectionConfidenceThreshold: Float = 0.45f,
     val distanceThresholdsCm: DistanceThresholdsCm = DistanceThresholdsCm(),
     val alertCooldownMs: Long = 2_500L,
     val criticalCooldownMs: Long = 1_200L,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val highContrastMode: Boolean = false,
-    val largeTypographyMode: Boolean = false,
-    val reducedMotion: Boolean = false,
-    val developerModeEnabled: Boolean = false,
-    val onboardingCompleted: Boolean = false,
     val performanceProfile: PerformanceProfileMode = PerformanceProfileMode.AUTO,
-    val preferGpuAcceleration: Boolean = true,
+    val preferGpuAcceleration: Boolean = false,
     val calibration: CameraToTofCalibration = CameraToTofCalibration()
 ) {
     companion object {
-        const val DEFAULT_ESP32_STREAM_URL = "http://192.168.4.1:81/stream"
-        const val DEFAULT_ESP32_CAPTURE_URL = "http://192.168.4.1/capture"
+        const val DEFAULT_ESP32_IP = "192.168.55.21"
+        const val DEFAULT_ESP32_STREAM_URL = "http://192.168.55.21:81/stream"
+        const val DEFAULT_ESP32_SENSOR_URL = "http://192.168.55.21/sensors"
+        const val DEFAULT_ESP32_DASHBOARD_URL = "http://192.168.55.21/"
         const val DEFAULT_TARGET_WIDTH = 320
         const val DEFAULT_TARGET_HEIGHT = 240
+
+        fun buildStreamUrl(hostOrUrl: String): String {
+            val host = extractHost(hostOrUrl)
+            return "http://$host:81/stream"
+        }
+
+        fun buildSensorUrl(hostOrUrl: String): String {
+            val host = extractHost(hostOrUrl)
+            return "http://$host/sensors"
+        }
+
+        fun extractHost(hostOrUrl: String): String {
+            val trimmed = hostOrUrl.trim()
+            if (trimmed.isEmpty()) return DEFAULT_ESP32_IP
+            val withoutScheme = trimmed.removePrefix("http://").removePrefix("https://")
+            val hostPort = withoutScheme.substringBefore('/')
+            val hostOnly = hostPort.substringBefore(':').trim()
+            return hostOnly.ifEmpty { DEFAULT_ESP32_IP }
+        }
     }
 }

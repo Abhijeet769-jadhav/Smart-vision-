@@ -20,6 +20,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -41,13 +42,13 @@ class PhoneCameraProvider @Inject constructor(
 
     private val analyzerExecutor = Executors.newSingleThreadExecutor()
     private var cameraProvider: ProcessCameraProvider? = null
-    private var boundLifecycleOwner: LifecycleOwner? = null
+    private var boundLifecycleRef: WeakReference<LifecycleOwner>? = null
     private var frameCounter = 0L
     private var fpsWindowStartMs = SystemClock.elapsedRealtime()
     private var fpsFrames = 0
 
     fun bindLifecycle(owner: LifecycleOwner) {
-        boundLifecycleOwner = owner
+        boundLifecycleRef = WeakReference(owner)
     }
 
     override suspend fun startStream(streamUrl: String) {
@@ -59,7 +60,7 @@ class PhoneCameraProvider @Inject constructor(
             )
             return
         }
-        val owner = boundLifecycleOwner
+        val owner = boundLifecycleRef?.get()
         if (owner == null) {
             _metrics.value = CameraMetrics(
                 connectionState = ConnectionState.DEGRADED,

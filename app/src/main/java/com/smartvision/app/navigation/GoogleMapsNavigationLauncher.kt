@@ -94,6 +94,34 @@ class GoogleMapsNavigationLauncher @Inject constructor(
         }
     }
 
+    fun launchMapsHome(): MapsLaunchResult {
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage(GOOGLE_MAPS_PACKAGE)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val fallbackUri = Uri.parse("https://maps.google.com/")
+        val targetIntent = launchIntent ?: Intent(Intent.ACTION_VIEW, fallbackUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(targetIntent)
+            MapsLaunchResult(
+                launched = true,
+                usedOfficialApp = launchIntent != null,
+                destinationLabel = "Google Maps",
+                uriString = targetIntent.dataString.orEmpty()
+            )
+        }.getOrElse { err ->
+            MapsLaunchResult(
+                launched = false,
+                usedOfficialApp = false,
+                destinationLabel = "Google Maps",
+                uriString = "",
+                errorMessage = err.message ?: "Google Maps is not available on this device."
+            )
+        }
+    }
+
     companion object {
         const val GOOGLE_MAPS_PACKAGE = "com.google.android.apps.maps"
     }

@@ -4,30 +4,27 @@
     <!-- Bluetooth Earbuds Audio/Mic routing only (glasses use Wi-Fi) -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- Wi-Fi / Network for ESP32 camera stream & GPS routing -->
+    <!-- Wi-Fi / Network for ESP32 camera/sensor HTTP communication & Google Maps intents -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
-    <!-- Location for GPS pedestrian navigation & legacy BLE scan -->
+    <!-- Location for GPS status display and navigation coordinates -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
-    <!-- Audio / Microphone for Bluetooth earbuds & speech recognition -->
+    <!-- Audio / Microphone for Bluetooth earbuds & on-device voice commands -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Camera for smartphone camera fallback testing -->
+    <!-- Camera for Hardware Test smartphone camera diagnostic fallback -->
     <uses-permission android:name="android.permission.CAMERA" />
 
-    <!-- Foreground Services & Notifications -->
+    <!-- Foreground Service & Notification for active walking assistance -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -67,13 +64,7 @@
             android:name=".services.WalkingAssistanceService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|camera|microphone" />
-
-        <service
-            android:name=".services.NavigationForegroundService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="location" />
+            android:foregroundServiceType="connectedDevice" />
 
     </application>
 

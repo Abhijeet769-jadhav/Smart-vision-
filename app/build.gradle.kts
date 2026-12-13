@@ -49,7 +49,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("tflite", "lite", "onnx", "ort")
+        noCompress += listOf("tflite", "lite")
     }
 
     testOptions {
@@ -97,18 +97,8 @@ dependencies {
     implementation(libs.litert.gpu)
     implementation(libs.litert.gpu.api)
     implementation(libs.play.services.location)
-    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
 
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.converter.gson)
-    implementation(libs.gson)
-
-    implementation(libs.androidx.room.runtime)
-    implementation(libs.androidx.room.ktx)
-    ksp(libs.androidx.room.compiler)
-
     implementation(libs.androidx.datastore.preferences)
 
     testImplementation(libs.junit)

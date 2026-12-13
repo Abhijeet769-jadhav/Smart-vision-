@@ -2,17 +2,17 @@ package com.smartvision.app.domain.models
 
 /**
  * Audio priority model:
- * P0: Critical proximity warning or essential assistance failure
- * P1: Important obstacle warning
- * P2: Immediate navigation instruction
- * P3: General object awareness
- * P4: Status and informational messages
+ * P0: Immediate danger and critical stop warnings
+ * P1: Important obstacle and hardware failure warnings
+ * P2: Navigation-related SmartVision announcements
+ * P3: Voice command responses
+ * P4: General status messages
  */
 enum class AudioPriority(val level: Int) {
     P0_CRITICAL(0),
     P1_OBSTACLE_WARNING(1),
     P2_NAVIGATION(2),
-    P3_OBJECT_AWARENESS(3),
+    P3_VOICE_RESPONSE(3),
     P4_STATUS(4)
 }
 
@@ -27,34 +27,25 @@ data class GuidanceEvent(
 )
 
 enum class VoiceIntentType {
-    START_WALKING_ASSISTANCE,
-    STOP_WALKING_ASSISTANCE,
-    START_NAVIGATION,
-    OPEN_GOOGLE_MAPS,
-    WHERE_AM_I,
-    REPEAT_INSTRUCTION,
-    HOW_FAR_DESTINATION,
-    WHAT_IS_AHEAD,
-    STOP_NAVIGATION,
-    CONFIRM_YES,
-    CONFIRM_NO,
-    CANCEL,
+    START_ASSISTANCE,
+    STOP_ASSISTANCE,
+    NAVIGATE_TO,
     CONNECT_GLASSES,
-    CHECK_DEVICE_STATUS,
-    CHECK_BATTERY,
-    SET_PROFILE,
-    READ_PERFORMANCE,
-    HELP,
+    DISCONNECT_GLASSES,
+    CONNECT_EARBUDS,
+    DISCONNECT_EARBUDS,
+    VOLUME_UP,
+    VOLUME_DOWN,
+    REPEAT_LAST_ALERT,
+    CONNECTION_STATUS,
+    CANCEL,
     UNKNOWN
 }
 
 data class VoiceIntent(
     val intent: VoiceIntentType,
     val destination: String? = null,
-    val rawTranscript: String = "",
-    val slots: Map<String, String> = emptyMap(),
-    val confidence: Float = 1.0f,
-    val parserSource: String = "rule"
+    val rawTranscript: String = ""
 )
 
 data class AudioDeviceStatus(

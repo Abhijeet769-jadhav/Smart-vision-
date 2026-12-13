@@ -13,7 +13,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,10 +22,10 @@ import javax.inject.Singleton
 
 data class DevicePerformanceSnapshot(
     val requestedProfile: PerformanceProfileMode = PerformanceProfileMode.AUTO,
-    val effectiveTier: PerformanceProfileMode = PerformanceProfileMode.BALANCED,
-    val targetInputSize: Int = 416,
-    val targetInferenceIntervalMs: Long = 180L,
-    val allowGpuDelegate: Boolean = true,
+    val effectiveTier: PerformanceProfileMode = PerformanceProfileMode.LITE,
+    val targetInputSize: Int = 320,
+    val targetInferenceIntervalMs: Long = 260L,
+    val allowGpuDelegate: Boolean = false,
     val thermalStatusCode: Int = 0,
     val thermalStatusLabel: String = "Nominal",
     val totalRamMb: Long = 0L,
@@ -39,7 +38,7 @@ data class DevicePerformanceSnapshot(
 
 /**
  * Monitors Android Thermal API (API 29+), RAM headroom, CPU cores, and battery level to
- * automatically schedule Lite (320p), Balanced (416p), or Performance (640p) AI profiles.
+ * automatically schedule Lite (320p stability baseline), Balanced (416p), or Performance (640p) AI profiles.
  */
 @Singleton
 class PerformanceProfileManager @Inject constructor(
@@ -50,11 +49,11 @@ class PerformanceProfileManager @Inject constructor(
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
 
-    private val _snapshot = MutableStateFlow(computeSnapshot(PerformanceProfileMode.AUTO, true))
+    private val _snapshot = MutableStateFlow(computeSnapshot(PerformanceProfileMode.AUTO, false))
     val snapshot: StateFlow<DevicePerformanceSnapshot> = _snapshot.asStateFlow()
 
     private var requestedMode = PerformanceProfileMode.AUTO
-    private var preferGpu = true
+    private var preferGpu = false
     private var currentThermalCode = readThermalStatus()
 
     private val thermalListener = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -77,16 +76,10 @@ class PerformanceProfileManager @Inject constructor(
                 refresh()
             }
         }
-        scope.launch {
-            while (true) {
-                delay(5_000L)
-                currentThermalCode = readThermalStatus()
-                refresh()
-            }
-        }
     }
 
     fun refresh() {
+        currentThermalCode = readThermalStatus()
         _snapshot.value = computeSnapshot(requestedMode, preferGpu)
     }
 
@@ -114,15 +107,11 @@ class PerformanceProfileManager @Inject constructor(
             requested == PerformanceProfileMode.BALANCED ->
                 if (moderateThermal) PerformanceProfileMode.LITE else PerformanceProfileMode.BALANCED
             requested == PerformanceProfileMode.PERFORMANCE ->
+                if (moderateThermal) PerformanceProfileMode.BALANCED else PerformanceProfileMode.PERFORMANCE
+            else -> { // AUTO: 320p stability baseline; scale up only with ample RAM/CPU & nominal thermal
                 when {
-                    moderateThermal -> PerformanceProfileMode.BALANCED
-                    else -> PerformanceProfileMode.PERFORMANCE
-                }
-            else -> { // AUTO
-                when {
-                    totalRamMb < 4_200L || cpuCores < 6 || lowBattery -> PerformanceProfileMode.LITE
-                    moderateThermal -> PerformanceProfileMode.LITE
-                    totalRamMb >= 7_000L && cpuCores >= 8 && (batteryPercent == null || batteryPercent >= 45 || isCharging) ->
+                    thermalStatus > 0 || totalRamMb < 5_800L || cpuCores < 8 || lowBattery -> PerformanceProfileMode.LITE
+                    totalRamMb >= 7_500L && cpuCores >= 8 && availableRamMb >= 2_500L && (batteryPercent == null || batteryPercent >= 50 || isCharging) ->
                         PerformanceProfileMode.PERFORMANCE
                     else -> PerformanceProfileMode.BALANCED
                 }
@@ -133,14 +122,14 @@ class PerformanceProfileManager @Inject constructor(
             PerformanceProfileMode.LITE -> 320
             PerformanceProfileMode.BALANCED -> 416
             PerformanceProfileMode.PERFORMANCE -> 640
-            PerformanceProfileMode.AUTO -> 416
+            PerformanceProfileMode.AUTO -> 320
         }
 
         val baseIntervalMs = when (effectiveTier) {
-            PerformanceProfileMode.LITE -> 300L
+            PerformanceProfileMode.LITE -> 280L
             PerformanceProfileMode.BALANCED -> 170L
-            PerformanceProfileMode.PERFORMANCE -> 110L
-            PerformanceProfileMode.AUTO -> 170L
+            PerformanceProfileMode.PERFORMANCE -> 120L
+            PerformanceProfileMode.AUTO -> 280L
         }
         val finalIntervalMs = if (severeThermal) maxOf(baseIntervalMs, 550L)
         else if (moderateThermal) maxOf(baseIntervalMs, 320L)

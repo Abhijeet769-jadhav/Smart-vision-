@@ -17,11 +17,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,6 +40,9 @@ class SensorFusionEngine @Inject constructor(
     private val performanceProfileManager: PerformanceProfileManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val aiDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "SmartVision-AI").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
     private val tofProcessor = TofProcessor()
     private val byteTracker = ByteTracker()
 
@@ -68,7 +73,9 @@ class SensorFusionEngine @Inject constructor(
         tofProcessor.reset()
         byteTracker.reset()
         obstacleAnalyzer.resetHysteresis()
-        modelManager.ensureInitialized()
+        scope.launch(aiDispatcher) {
+            modelManager.ensureInitialized()
+        }
 
         sensorJob = scope.launch {
             hardwareConnectionManager.sensorData.collect { sensorFrame ->
@@ -110,11 +117,12 @@ class SensorFusionEngine @Inject constructor(
             }
         }
 
-        cameraJob = scope.launch {
+        cameraJob = scope.launch(aiDispatcher) {
             hardwareConnectionManager.latestCameraFrame.collectLatest { frame ->
                 if (frame == null) return@collectLatest
 
                 // Adaptive Inference Scheduling: pace inference cadence to protect battery & thermals
+                performanceProfileManager.refresh()
                 val perf = performanceProfileManager.snapshot.value
                 val nowBefore = SystemClock.elapsedRealtime()
                 val minInterval = if ((latestTofSummary?.minDistanceMm ?: Int.MAX_VALUE) < 1200) {
@@ -184,7 +192,10 @@ class SensorFusionEngine @Inject constructor(
         cameraJob = null
         latestDetections = emptyList()
         byteTracker.reset()
-        _snapshot.value = SensorFusionSnapshot(aiModelStatus = modelManager.diagnostics.value.status)
+        scope.launch(aiDispatcher) {
+            modelManager.release()
+            _snapshot.value = SensorFusionSnapshot(aiModelStatus = modelManager.diagnostics.value.status)
+        }
     }
 
     private fun computeDegradedReasons(

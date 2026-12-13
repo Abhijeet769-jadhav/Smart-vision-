@@ -1,21 +1,12 @@
-# Known Limitations & Pending Dependencies
+# Known Limitations & Pending Physical Hardware Verification
 
-## 1. Physical Hardware Dependencies (Awaiting Hardware Teammate)
-- **XIAO ESP32-S3 Sense Firmware**: Physical BLE GATT server, binary packet serialization, Wi-Fi HTTP MJPEG server (`http://192.168.4.1/stream`), and diagnostic command handler (`PING`, `GET_STATUS`, etc.) must be flashed onto the ESP32-S3 by the hardware team.
-- **BLE UUID Confirmation**: UUIDs in `BleProtocolConfig` are development defaults (`6e400001-...`). Both teams must finalize before physical integration.
-- **Sensor Alignment & Calibration**: Camera-to-VL53L5CX extrinsics and physical mounting orientation (left/centre/right zone mapping) require calibration on the assembled glasses frame.
-- **Battery Telemetry**: Only displayed if the hardware circuit and firmware implement voltage/SoC sensing; otherwise displays `"Battery telemetry unavailable."`.
+## 1. Physical Hardware & Smartphone Testing Pending (No Physical Device Connected via ADB)
+- Live end-to-end Wi-Fi testing against physical **XIAO ESP32-S3 Sense** hardware (`http://192.168.55.21/`, `:81/stream`, `/sensors`), real OV3660 JPEG streaming, real **VL53L5CX** 64-zone distance measurements, and real **LSM6DSO** IMU orientation remain **Pending physical hardware**.
+- Live testing on the user's physical Android smartphone (confirming zero background process death under OEM memory policies, Bluetooth earbuds HFP/A2DP routing, and live Google Maps handoff) remains **Pending physical smartphone**.
+- Wake-word background detection (`"Hey Smart Glasses"`) was removed in this stability release because bundling `sherpa-onnx` + KWS/Moonshine models caused ~361 MB RSS and low-memory `SIGKILL` crashes on the device. Voice interaction uses lightweight on-tap Android `SpeechRecognizer`.
+- Hardware battery percentage/voltage telemetry is not provided by the ESP32 JSON schema and is not fabricated.
 
-## 2. Local AI Model Asset
-- `app/src/main/assets/models/yolov8n.tflite` must be exported using `scripts/export_yolo_model.py` on a workstation with Python + `ultralytics` + `tensorflow` (or placed in assets before release). Without the real `.tflite` file, the app reports `Model Missing` honestly and does not fake AI detections.
-- Standard COCO YOLOv8n cannot reliably detect staircases, potholes, transparent glass doors, or drop-offs.
-
-## 3. Navigation & Geocoding Configuration
-- Live pedestrian routing via OpenRouteService requires an API key in `local.properties` (`ORS_API_KEY=...`). Without a key or internet, the app uses an explicitly labeled **Demonstration Navigation Provider** and never presents demo routes as real GPS navigation.
-- Public Nominatim/OSM tile servers have strict usage policies; production deployments require compliant commercial/self-hosted tiles and geocoding.
-- Storing API keys in `BuildConfig` inside a distributed APK is inherently extractable via reverse engineering; acceptable only for restricted prototype testing.
-
-## 4. Audio & Hardware Constraints
-- Bluetooth earbuds A2DP vs. HFP/SCO microphone routing varies across Android OEMs and headsets; not all paired Bluetooth audio devices expose a usable microphone.
-- LSM6DS0 lacks a magnetometer, so yaw heading drifts over time; only roll, pitch, and short-term relative yaw deltas are estimated.
-- SmartVision V1.0 is an experimental prototype and must always supplement—never replace—a white cane, guide dog, and trained mobility skills.
+## 2. AI & Navigation Scope Boundaries
+- Standard COCO **YOLO26n** weights (`yolo26n_320_int8.tflite`) do **not** reliably detect staircases, potholes, curbs, drop-offs, or transparent glass obstacles.
+- SmartVision is a **supplemental experimental college prototype** and must never replace a white cane, guide dog, or trained orientation & mobility techniques.
+- LSM6DSO has no magnetometer; only roll, pitch, and short-term relative yaw deltas are estimated.

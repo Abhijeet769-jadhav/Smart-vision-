@@ -40,7 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -49,15 +48,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.DetectionResult
-import com.smartvision.app.domain.models.PlotSample
-import com.smartvision.app.domain.models.PlotSignal
 import com.smartvision.app.domain.models.TofFrame
 import com.smartvision.app.presentation.theme.SmartVisionColors
 
@@ -116,11 +112,11 @@ fun LargeAccessibleActionCard(
 ) {
     Button(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(containerColor = containerColor, contentColor = contentColor),
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 76.dp)
+            .defaultMinSize(minHeight = 68.dp)
             .semantics {
                 contentDescription = "$title. $subtitle"
             }
@@ -128,11 +124,11 @@ fun LargeAccessibleActionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(28.dp))
-            Spacer(modifier = Modifier.width(14.dp))
+            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(26.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -171,7 +167,7 @@ fun TofHeatmapGrid(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("LEFT (Cols 0-2)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text("LEFT (0-2)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 Text("CENTRE (3-4)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 Text("RIGHT (5-7)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
             }
@@ -181,12 +177,12 @@ fun TofHeatmapGrid(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp)
+                        .height(140.dp)
                         .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "VL53L5CX sensor unavailable. Connect glasses to view 8x8 heatmap.",
+                        "VL53L5CX unavailable. Connect glasses to inspect 8x8 readings.",
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(12.dp)
                     )
@@ -251,113 +247,6 @@ fun TofHeatmapGrid(
 }
 
 @Composable
-fun SerialPlotterCanvas(
-    samples: List<PlotSample>,
-    selectedSignals: Set<PlotSignal>,
-    modifier: Modifier = Modifier
-) {
-    val palette = listOf(
-        Color(0xFF2563EB),
-        Color(0xFFDC2626),
-        Color(0xFF15803D),
-        Color(0xFFD97706),
-        Color(0xFF0D9488),
-        Color(0xFF7C3AED)
-    )
-    val signalList = selectedSignals.toList()
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(Color(0xFF0B1120), RoundedCornerShape(12.dp))
-            .padding(10.dp)
-    ) {
-        if (samples.size < 2) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Waiting for live sensor measurements...", color = Color(0xFF94A3B8))
-            }
-        } else {
-            val allValues = samples.flatMap { s -> signalList.mapNotNull { s.values[it] } }
-            val minVal = allValues.minOrNull() ?: 0f
-            val maxVal = allValues.maxOrNull() ?: 1f
-            val span = (maxVal - minVal).coerceAtLeast(0.5f)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Max: ${"%.1f".format(maxVal)}", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                Text("Samples: ${samples.size}", color = Color(0xFF94A3B8), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                Text("Min: ${"%.1f".format(minVal)}", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp)
-            ) {
-                val w = size.width
-                val h = size.height
-
-                for (i in 0..4) {
-                    val y = h * (i / 4f)
-                    drawLine(
-                        color = Color(0xFF1E293B),
-                        start = Offset(0f, y),
-                        end = Offset(w, y),
-                        strokeWidth = 1f
-                    )
-                }
-
-                signalList.forEachIndexed { idx, signal ->
-                    val lineColor = palette[idx % palette.size]
-                    val path = Path()
-                    var started = false
-                    samples.forEachIndexed { i, sample ->
-                        val v = sample.values[signal] ?: return@forEachIndexed
-                        val x = (i.toFloat() / (samples.size - 1).coerceAtLeast(1)) * w
-                        val normY = ((v - minVal) / span).coerceIn(0f, 1f)
-                        val y = h - normY * h
-                        if (!started) {
-                            path.moveTo(x, y)
-                            started = true
-                        } else {
-                            path.lineTo(x, y)
-                        }
-                    }
-                    if (started) {
-                        drawPath(path = path, color = lineColor, style = Stroke(width = 3f))
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                signalList.take(4).forEachIndexed { idx, sig ->
-                    val c = palette[idx % palette.size]
-                    val latest = samples.lastOrNull()?.values?.get(sig)
-                    Text(
-                        text = "${sig.label}: ${latest?.let { "%.1f".format(it) } ?: "-"} ${sig.unit}",
-                        color = c,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun CameraDetectionOverlay(
     bitmap: Bitmap?,
     detections: List<DetectionResult>,
@@ -367,7 +256,7 @@ fun CameraDetectionOverlay(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(4f / 3f)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Color(0xFF0F172A)),
         contentAlignment = Alignment.Center
     ) {
@@ -406,7 +295,7 @@ fun CameraDetectionOverlay(
             }
         } else {
             Text(
-                text = "Camera disconnected.\nConnect glasses or tap Start Stream.",
+                text = "Camera disconnected.\nStart stream to preview frames.",
                 color = Color(0xFF94A3B8),
                 style = MaterialTheme.typography.bodyMedium
             )
