@@ -92,12 +92,47 @@ class WifiSensorProvider @Inject constructor(
     private var measuredRateHz = 0f
 
     private var previousPayloadSignature: String? = null
+    private var previousFirmwareSeq: Long? = null
+    private var previousFirmwareTs: Long? = null
     private var stagnantCount: Int = 0
+    @Volatile
+    var identicalPayloadCount: Int = 0
+        private set
 
     @Volatile
     private var cachedClient: OkHttpClient? = null
     @Volatile
     private var cachedWifiHandle: Long? = null
+    @Volatile
+    var lastHttpLatencyMs: Long = 0L
+        private set
+    @Volatile
+    var lastSuccessElapsedMs: Long = 0L
+        private set
+    @Volatile
+    var consecutivePollErrors: Int = 0
+        private set
+    @Volatile
+    var totalWifiRecoveries: Int = 0
+        private set
+    @Volatile
+    var selectedNetworkInfo: String = "Unbound"
+        private set
+    @Volatile
+    var lastRawTofDistancesMm: IntArray? = null
+        private set
+    @Volatile
+    var lastRawTofValidity: IntArray? = null
+        private set
+    @Volatile
+    var lastRawTofReceivedElapsedMs: Long = 0L
+        private set
+    private var wasInErrorState: Boolean = false
+
+    fun currentSensorFreshnessMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long? {
+        val last = lastSuccessElapsedMs
+        return if (last > 0L) (nowElapsedMs - last).coerceAtLeast(0L) else null
+    }
 
     fun currentHost(): String = esp32Host
 
@@ -136,6 +171,9 @@ class WifiSensorProvider @Inject constructor(
             .addInterceptor(LocalNetworkGuard.CleartextLocalOnlyInterceptor())
         if (wifiNet != null) {
             builder.socketFactory(wifiNet.socketFactory)
+            selectedNetworkInfo = "TRANSPORT_WIFI(handle=$handle)"
+        } else {
+            selectedNetworkInfo = "DefaultNetwork(no Wi-Fi transport)"
         }
         return builder.build().also {
             cachedClient = it
@@ -217,7 +255,10 @@ class WifiSensorProvider @Inject constructor(
         rateWindowStartMs = SystemClock.elapsedRealtime()
         measuredRateHz = 0f
         previousPayloadSignature = null
+        previousFirmwareSeq = null
+        previousFirmwareTs = null
         stagnantCount = 0
+        identicalPayloadCount = 0
         _lastError.value = null
 
         val endpoint = sensorEndpointUrl()
@@ -245,15 +286,26 @@ class WifiSensorProvider @Inject constructor(
                     }
                 }
                 result.onSuccess {
+                    lastHttpLatencyMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
+                    lastSuccessElapsedMs = SystemClock.elapsedRealtime()
+                    if (wasInErrorState) {
+                        totalWifiRecoveries++
+                        wasInErrorState = false
+                    }
                     consecutiveErrors = 0
+                    consecutivePollErrors = 0
                     _lastError.value = null
                 }.onFailure { err ->
+                    lastHttpLatencyMs = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
                     consecutiveErrors++
+                    consecutivePollErrors = consecutiveErrors
                     _lastError.value = "Telemetry error ($endpoint): ${err.message ?: "unreachable"}"
                     Log.w(TAG, _lastError.value ?: "Telemetry error")
                     if (consecutiveErrors >= 4) {
+                        wasInErrorState = true
                         updateState(ConnectionState.ERROR)
                     } else if (consecutiveErrors >= 2 && _connectionState.value == ConnectionState.LIVE) {
+                        wasInErrorState = true
                         updateState(ConnectionState.STALE)
                     }
                 }
@@ -269,7 +321,10 @@ class WifiSensorProvider @Inject constructor(
         activeCall?.cancel()
         activeCall = null
         previousPayloadSignature = null
+        previousFirmwareSeq = null
+        previousFirmwareTs = null
         stagnantCount = 0
+        identicalPayloadCount = 0
         _lastError.value = null
         _sensorData.value = SensorFrame(connectionState = ConnectionState.DISCONNECTED)
         _connectionState.value = ConnectionState.DISCONNECTED
@@ -295,12 +350,30 @@ class WifiSensorProvider @Inject constructor(
 
         val normalizedSignature = rawJson.trim()
         if (normalizedSignature == previousPayloadSignature) {
-            stagnantCount++
+            identicalPayloadCount++
         } else {
             previousPayloadSignature = normalizedSignature
-            stagnantCount = 0
+            identicalPayloadCount = 0
         }
-        val stagnantReading = stagnantCount >= STAGNANT_LIMIT
+
+        // SV-03 fix: only declare telemetry STALE from repetition when the firmware explicitly
+        // provides a sequence or timestamp_ms that stops advancing. Without those fields,
+        // valid stationary readings are identical JSON and must stay LIVE.
+        val hasFirmwareSeq = root.has("sequence")
+        val hasFirmwareTs = root.has("timestamp_ms")
+        val stagnantReading = if (hasFirmwareSeq || hasFirmwareTs) {
+            val seqUnchanged = !hasFirmwareSeq || seq == previousFirmwareSeq
+            val tsUnchanged = !hasFirmwareTs || ts == previousFirmwareTs
+            if (previousFirmwareSeq != null || previousFirmwareTs != null) {
+                if (seqUnchanged && tsUnchanged) stagnantCount++ else stagnantCount = 0
+            }
+            previousFirmwareSeq = if (hasFirmwareSeq) seq else null
+            previousFirmwareTs = if (hasFirmwareTs) ts else null
+            stagnantCount >= STAGNANT_LIMIT
+        } else {
+            stagnantCount = 0
+            false
+        }
 
         // Primary firmware JSON: { distance: [64], ax, ay, az, gx, gy, gz }
         val distArray: JSONArray? = when {
@@ -377,6 +450,13 @@ class WifiSensorProvider @Inject constructor(
     ): TofFrame? {
         if (explicitReady == false) return null
         if (distArray == null || distArray.length() != 64) return null
+
+        // Preserve raw unfiltered ToF readings & validity flags for engineering diagnostics / thin-obstacle evaluation.
+        val rawDistCopy = IntArray(64) { i -> distArray.optInt(i, -1) }
+        val rawValCopy = IntArray(64) { i -> valArray?.optInt(i, -1) ?: -1 }
+        lastRawTofDistancesMm = rawDistCopy
+        lastRawTofValidity = rawValCopy
+        lastRawTofReceivedElapsedMs = nowElapsedMs
 
         val distances = IntArray(64) { TofFrame.INVALID_DISTANCE_MM }
         val validity = IntArray(64) { 255 }

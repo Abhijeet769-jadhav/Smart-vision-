@@ -18,11 +18,16 @@ import kotlin.math.roundToInt
 class TofProcessor(
     private val staleThresholdMs: Long = 2_000L,
     private val minAlpha: Float = 0.28f,
-    private val maxAlpha: Float = 0.85f
+    private val maxAlpha: Float = 0.85f,
+    private val maxMissingRegionFrames: Int = 3
 ) {
     private var emaLeftMm: Float? = null
     private var emaCentreMm: Float? = null
     private var emaRightMm: Float? = null
+
+    private var missingLeftFrames: Int = 0
+    private var missingCentreFrames: Int = 0
+    private var missingRightFrames: Int = 0
 
     private var prevTimestampMs: Long? = null
     private var prevLeftMm: Float? = null
@@ -37,6 +42,9 @@ class TofProcessor(
         emaLeftMm = null
         emaCentreMm = null
         emaRightMm = null
+        missingLeftFrames = 0
+        missingCentreFrames = 0
+        missingRightFrames = 0
         prevTimestampMs = null
         prevLeftMm = null
         prevCentreMm = null
@@ -80,9 +88,41 @@ class TofProcessor(
         val centreFiltered = robustRegionMin(centreValues)
         val rightFiltered = robustRegionMin(rightValues)
 
-        emaLeftMm = adaptiveSmooth(emaLeftMm, leftFiltered)
-        emaCentreMm = adaptiveSmooth(emaCentreMm, centreFiltered)
-        emaRightMm = adaptiveSmooth(emaRightMm, rightFiltered)
+        // SV-02 fix: expire regional EMA & closing speed when a region is completely invalid
+        // for maxMissingRegionFrames consecutive frames so vanished obstacles do not persist.
+        if (leftFiltered == null) {
+            missingLeftFrames++
+            if (missingLeftFrames >= maxMissingRegionFrames) {
+                emaLeftMm = null
+                prevLeftMm = null
+                smoothLeftSpeed = 0f
+            }
+        } else {
+            missingLeftFrames = 0
+            emaLeftMm = adaptiveSmooth(emaLeftMm, leftFiltered)
+        }
+        if (centreFiltered == null) {
+            missingCentreFrames++
+            if (missingCentreFrames >= maxMissingRegionFrames) {
+                emaCentreMm = null
+                prevCentreMm = null
+                smoothCentreSpeed = 0f
+            }
+        } else {
+            missingCentreFrames = 0
+            emaCentreMm = adaptiveSmooth(emaCentreMm, centreFiltered)
+        }
+        if (rightFiltered == null) {
+            missingRightFrames++
+            if (missingRightFrames >= maxMissingRegionFrames) {
+                emaRightMm = null
+                prevRightMm = null
+                smoothRightSpeed = 0f
+            }
+        } else {
+            missingRightFrames = 0
+            emaRightMm = adaptiveSmooth(emaRightMm, rightFiltered)
+        }
 
         val sampleTime = frame.receivedAtElapsedMs
         val prevTs = prevTimestampMs

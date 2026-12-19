@@ -13,17 +13,26 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.smartvision.app.MainActivity
 import com.smartvision.app.R
+import com.smartvision.app.guidance.GuidanceEngine
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 /**
- * Foreground service keeping local AI obstacle monitoring and BLE/Wi-Fi sensor sessions
+ * Foreground service keeping local AI obstacle monitoring and Wi-Fi sensor sessions
  * active when the screen locks or the user switches apps, within Android OS rules.
  */
+@AndroidEntryPoint
 class WalkingAssistanceService : Service() {
+
+    @Inject
+    lateinit var guidanceEngine: GuidanceEngine
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            // SV-01 fix: shut down GuidanceEngine, fusion, camera, and audio when stopped via notification.
+            guidanceEngine.stopWalkingAssistance(fromService = true)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -68,7 +77,7 @@ class WalkingAssistanceService : Service() {
             this,
             1,
             Intent(this, WalkingAssistanceService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)

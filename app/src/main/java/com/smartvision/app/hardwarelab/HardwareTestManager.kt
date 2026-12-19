@@ -26,7 +26,8 @@ class HardwareTestManager @Inject constructor(
     val tofSensorTester: TofSensorTester,
     val imuTester: ImuTester,
     val objectDetectionTester: ObjectDetectionTester,
-    val audioAndMicTester: AudioAndMicTester
+    val audioAndMicTester: AudioAndMicTester,
+    private val guidanceEngine: com.smartvision.app.guidance.GuidanceEngine
 ) {
     private val _lastExportPath = MutableStateFlow<String?>(null)
     val lastExportPath: StateFlow<String?> = _lastExportPath.asStateFlow()
@@ -36,6 +37,13 @@ class HardwareTestManager @Inject constructor(
 
     private val _lastTestDetections = MutableStateFlow<List<DetectionResult>>(emptyList())
     val lastTestDetections: StateFlow<List<DetectionResult>> = _lastTestDetections.asStateFlow()
+
+    val syncFrameRecorder: SyncFrameRecorder = DeferredSyncSessionRecorder()
+
+    fun captureEngineeringDiagnostics(): EngineeringDiagnosticsSnapshot =
+        hardwareConnectionManager.captureEngineeringDiagnostics().copy(
+            lastHazardToTtsDispatchMs = guidanceEngine.lastHazardToTtsDispatchMs.value
+        )
 
     suspend fun runAllTests(): HardwareSelfTestReport = selfTestRunner.runAllTests()
 

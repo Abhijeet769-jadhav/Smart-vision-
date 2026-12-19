@@ -202,4 +202,41 @@ class AiAndFusionTest {
         assertEquals(ObstacleRiskLevel.CRITICAL, hazard!!.riskLevel)
         assertEquals(AudioPriority.P0_CRITICAL, hazard.priority)
     }
+
+    @Test
+    fun conciseModeIncludesMetresWhenObjectDistanceIsReliable() {
+        val analyzer = ObstacleAnalyzer()
+        val det = DetectionResult(
+            id = 1,
+            label = "person",
+            confidence = 0.85f,
+            boundingBoxNormalized = RectF(0.35f, 0.15f, 0.65f, 0.85f),
+            direction = RelativeDirection.CENTRE,
+            timestampElapsedMs = 1_000L
+        )
+        val tof = TofRegionSummary(
+            minDistanceMm = 900,
+            maxDistanceMm = 2000,
+            averageDistanceMm = 1400,
+            leftMinMm = 2000,
+            centreMinMm = 900,
+            rightMinMm = 2000,
+            validZoneCount = 60,
+            isFresh = true,
+            provenance = DataProvenance.REAL_HARDWARE,
+            timestampElapsedMs = 1_020L
+        )
+        val (_, hazard) = analyzer.associateAndAnalyze(
+            detections = listOf(det),
+            tofSummary = tof,
+            imuSample = null,
+            thresholdsCm = DistanceThresholdsCm(criticalCm = 50, warningCm = 100, awarenessCm = 200),
+            cameraProvenance = DataProvenance.REAL_HARDWARE,
+            verbosity = com.smartvision.app.core.config.WarningVerbosity.CONCISE,
+            frameTimestampElapsedMs = 1_000L,
+            nowElapsedMs = 1_050L
+        )
+        assertNotNull(hazard)
+        assertTrue("Expected metres in concise reliable warning, got: ${hazard!!.spokenMessage}", hazard.spokenMessage.contains("0.9 metres"))
+    }
 }

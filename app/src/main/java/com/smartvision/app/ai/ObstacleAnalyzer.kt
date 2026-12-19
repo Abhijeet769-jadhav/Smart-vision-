@@ -231,11 +231,18 @@ class ObstacleAnalyzer @Inject constructor() {
         val objPretty = matchedObject?.replaceFirstChar { it.uppercase() }
         val fastApproach = closingSpeedMps >= 0.85f || (ttcSec != null && ttcSec <= 1.5f)
 
+        // SV-13 fix: include reliable distance in metres in CONCISE mode while keeping
+        // phrasing short and withholding numeric distance when unreliably associated.
         if (verbosity == WarningVerbosity.CONCISE) {
+            val labelWithDist = if (objPretty != null && distanceReliable) {
+                "$objPretty $distText"
+            } else {
+                objPretty ?: "Obstacle"
+            }
             return when (risk) {
-                ObstacleRiskLevel.CRITICAL -> "Stop. ${objPretty ?: "Obstacle"} ${direction.spokenLabel}."
-                ObstacleRiskLevel.WARNING -> "Caution. ${objPretty ?: "Obstacle"} ${direction.spokenLabel}."
-                ObstacleRiskLevel.AWARENESS -> "${objPretty ?: "Obstacle"} ${direction.spokenLabel}."
+                ObstacleRiskLevel.CRITICAL -> "Stop. $labelWithDist ${direction.spokenLabel}."
+                ObstacleRiskLevel.WARNING -> "Caution. $labelWithDist ${direction.spokenLabel}."
+                ObstacleRiskLevel.AWARENESS -> "$labelWithDist ${direction.spokenLabel}."
                 ObstacleRiskLevel.NONE -> ""
             }
         }

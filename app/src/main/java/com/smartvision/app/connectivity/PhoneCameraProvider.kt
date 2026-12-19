@@ -103,6 +103,8 @@ class PhoneCameraProvider @Inject constructor(
 
     private fun processImageProxy(proxy: ImageProxy) {
         try {
+            // SV-04 fix: capture monotonic acquisition timestamp before bitmap conversion/rotation.
+            val captureElapsedMs = SystemClock.elapsedRealtime()
             val bitmap = proxy.toBitmap()
             val rotated = rotateBitmapIfNeeded(bitmap, proxy.imageInfo.rotationDegrees)
             val now = SystemClock.elapsedRealtime()
@@ -118,7 +120,7 @@ class PhoneCameraProvider @Inject constructor(
 
             _latestFrame.value = CameraFrame(
                 bitmap = rotated,
-                timestampElapsedMs = now,
+                timestampElapsedMs = captureElapsedMs,
                 width = rotated.width,
                 height = rotated.height,
                 sourceLabel = "Smartphone Camera (CameraX)",

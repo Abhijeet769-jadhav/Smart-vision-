@@ -27,6 +27,7 @@ class AudioPriorityManager @Inject constructor(
 
     private val queue = PriorityQueue(comparator)
     private val lastSpokenByKey = ConcurrentHashMap<String, Long>()
+    private val lastMessageByKey = ConcurrentHashMap<String, String>()
     private var activeEvent: GuidanceEvent? = null
     private var interruptedNavigationEvent: GuidanceEvent? = null
 
@@ -35,6 +36,8 @@ class AudioPriorityManager @Inject constructor(
 
     var defaultCooldownMs: Long = 2_500L
     var criticalCooldownMs: Long = 1_200L
+    var sameMessageWarningBackoffMs: Long = 6_000L
+    var sameMessageAwarenessBackoffMs: Long = 8_000L
 
     init {
         ttsManager.setOnIdleListener {
@@ -55,9 +58,16 @@ class AudioPriorityManager @Inject constructor(
             return false
         }
 
-        val cooldown = if (event.priority == AudioPriority.P0_CRITICAL) criticalCooldownMs else defaultCooldownMs
+        val baseCooldown = if (event.priority == AudioPriority.P0_CRITICAL) criticalCooldownMs else defaultCooldownMs
         val lastAt = lastSpokenByKey[event.dedupKey]
-        if (lastAt != null && (nowElapsedMs - lastAt) < cooldown) {
+        val isIdenticalRepeat = lastMessageByKey[event.dedupKey] == event.message
+        val effectiveCooldown = when {
+            !isIdenticalRepeat -> baseCooldown
+            event.priority == AudioPriority.P1_OBSTACLE_WARNING -> maxOf(baseCooldown, sameMessageWarningBackoffMs)
+            event.priority == AudioPriority.P4_STATUS -> maxOf(baseCooldown, sameMessageAwarenessBackoffMs)
+            else -> baseCooldown
+        }
+        if (lastAt != null && (nowElapsedMs - lastAt) < effectiveCooldown) {
             return false
         }
 
@@ -110,6 +120,7 @@ class AudioPriorityManager @Inject constructor(
     private fun dispatchImmediately(event: GuidanceEvent, nowElapsedMs: Long) {
         activeEvent = event
         lastSpokenByKey[event.dedupKey] = nowElapsedMs
+        lastMessageByKey[event.dedupKey] = event.message
         _currentSpokenAlert.value = event
         ttsManager.speak(event.message, interrupt = event.interruptLowerPriority)
     }

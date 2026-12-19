@@ -68,6 +68,23 @@ class WifiCameraManager @Inject constructor(
     private var fpsWindowStartMs = SystemClock.elapsedRealtime()
     private var fpsFrames = 0
     private var fpsBytes = 0L
+    @Volatile
+    var lastDecodeLatencyMs: Long = 0L
+        private set
+    @Volatile
+    var lastFrameArrivalElapsedMs: Long = 0L
+        private set
+    @Volatile
+    var lastWifiHandleUsed: Long? = null
+        private set
+    @Volatile
+    var streamRetryCount: Int = 0
+        private set
+
+    fun currentFrameAgeMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long? {
+        val arrival = lastFrameArrivalElapsedMs
+        return if (arrival > 0L) (nowElapsedMs - arrival).coerceAtLeast(0L) else null
+    }
 
     @Synchronized
     private fun getSharedClient(): OkHttpClient {
@@ -115,9 +132,11 @@ class WifiCameraManager @Inject constructor(
                 try {
                     streamMjpegLoop(currentStreamUrl)
                     retryCount = 0
+                    streamRetryCount = 0
                 } catch (e: Exception) {
                     if (!isActive) break
                     retryCount++
+                    streamRetryCount = retryCount
                     Log.w(TAG, "Camera stream attempt #$retryCount failed: ${e.message}")
                     _metrics.value = _metrics.value.copy(
                         connectionState = if (retryCount >= 4) ConnectionState.ERROR else ConnectionState.CONNECTING,
@@ -216,6 +235,7 @@ class WifiCameraManager @Inject constructor(
         }
 
         val now = SystemClock.elapsedRealtime()
+        val decodeMs = (now - startMs).coerceAtLeast(0L)
         frameCounter++
         fpsFrames++
         fpsBytes += bytes.size
@@ -230,9 +250,11 @@ class WifiCameraManager @Inject constructor(
             fpsWindowStartMs = now
         }
 
+        // SV-04 fix: use JPEG SOI arrival time (same SystemClock.elapsedRealtime domain as ToF receivedAtElapsedMs)
+        // so JPEG decode duration does not skew camera-to-ToF temporal alignment.
         _latestFrame.value = CameraFrame(
             bitmap = bitmap,
-            timestampElapsedMs = now,
+            timestampElapsedMs = startMs,
             width = bitmap.width,
             height = bitmap.height,
             sourceLabel = "ESP32 Wi-Fi ($currentStreamUrl)",
@@ -240,13 +262,16 @@ class WifiCameraManager @Inject constructor(
             sequence = frameCounter
         )
 
+        lastDecodeLatencyMs = decodeMs
+        lastFrameArrivalElapsedMs = startMs
+        lastWifiHandleUsed = cachedWifiHandle
         _metrics.value = _metrics.value.copy(
             connectionState = ConnectionState.LIVE,
             fps = fps,
             width = bitmap.width,
             height = bitmap.height,
             throughputKbps = kbps,
-            lastLatencyMs = (now - startMs).coerceAtLeast(0L),
+            lastLatencyMs = decodeMs,
             errorMessage = null,
             provenance = DataProvenance.REAL_HARDWARE
         )

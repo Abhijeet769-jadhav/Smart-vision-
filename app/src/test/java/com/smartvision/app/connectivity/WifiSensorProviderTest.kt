@@ -108,14 +108,15 @@ class WifiSensorProviderTest {
     }
 
     @Test
-    fun detectsStagnantUnchangedTelemetryAsStale() {
+    fun stagnantDetectionRequiresFrozenFirmwareSequenceOrTimestamp() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val provider = WifiSensorProvider(ctx)
 
         val validZones = (0 until 64).joinToString(",") { idx ->
             if (idx == 28) "950" else TofFrame.MIN_VALID_MM.plus(1400).toString()
         }
-        val fixedJson = """
+        // SV-03: Without sequence/timestamp_ms, identical stationary JSON must stay LIVE
+        val stationaryJson = """
             {
               "distance": [$validZones],
               "ax": 0.0,
@@ -128,11 +129,35 @@ class WifiSensorProviderTest {
         """.trimIndent()
 
         repeat(27) { step ->
-            provider.parseSensorJson(fixedJson, nowElapsedMs = 10_000L + step * 100L)
+            provider.parseSensorJson(stationaryJson, nowElapsedMs = 10_000L + step * 100L)
         }
-        val frame = provider.sensorData.value
-        assertEquals(ConnectionState.STALE, frame.connectionState)
-        assertNull(frame.tof)
-        assertNull(frame.imu)
+        val stationaryFrame = provider.sensorData.value
+        assertEquals(ConnectionState.LIVE, stationaryFrame.connectionState)
+        assertNotNull(stationaryFrame.tof)
+        assertNotNull(stationaryFrame.imu)
+        assertTrue(provider.identicalPayloadCount >= 25)
+
+        // When firmware supplies frozen sequence + timestamp_ms, stagnant telemetry MUST be flagged STALE
+        val frozenJson = """
+            {
+              "sequence": 42,
+              "timestamp_ms": 5000,
+              "distance": [$validZones],
+              "ax": 0.0,
+              "ay": 0.0,
+              "az": 9.81,
+              "gx": 0.1,
+              "gy": 0.0,
+              "gz": 0.0
+            }
+        """.trimIndent()
+
+        repeat(27) { step ->
+            provider.parseSensorJson(frozenJson, nowElapsedMs = 20_000L + step * 100L)
+        }
+        val frozenFrame = provider.sensorData.value
+        assertEquals(ConnectionState.STALE, frozenFrame.connectionState)
+        assertNull(frozenFrame.tof)
+        assertNull(frozenFrame.imu)
     }
 }

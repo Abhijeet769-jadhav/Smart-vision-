@@ -100,4 +100,29 @@ class TofAndImuTest {
         assertTrue("Expected positive closing speed, got ${s2.centreClosingSpeedMps}", s2.centreClosingSpeedMps > 0.4f)
         assertTrue("Expected finite TTC, got ${s2.minTimeToCollisionSec}", (s2.minTimeToCollisionSec ?: 99f) < 5f)
     }
+
+    @Test
+    fun expiresStaleRegionDistanceAfterConsecutiveInvalidFrames() {
+        val processor = TofProcessor(staleThresholdMs = 3_000L, maxMissingRegionFrames = 3)
+        val valid = IntArray(64) { 2500 }
+        val validity = IntArray(64) { 5 }
+        valid[3 * 8 + 1] = 650 // LEFT region valid multi-zone close obstacle
+        valid[4 * 8 + 1] = 660
+
+        val f1 = TofFrame(1, 100, 1_000L, distancesMm = valid, validityFlags = validity)
+        val s1 = processor.summarize(f1, nowElapsedMs = 1_050L)
+        assertEquals(650, s1.leftMinMm)
+
+        // Make LEFT completely invalid while CENTRE/RIGHT remain valid
+        val leftGoneVal = IntArray(64) { idx -> if ((idx % 8) <= 2) 255 else 5 }
+        val f2 = TofFrame(2, 200, 1_100L, distancesMm = valid, validityFlags = leftGoneVal)
+        val f3 = TofFrame(3, 300, 1_200L, distancesMm = valid, validityFlags = leftGoneVal)
+        val f4 = TofFrame(4, 400, 1_300L, distancesMm = valid, validityFlags = leftGoneVal)
+
+        assertEquals(650, processor.summarize(f2, nowElapsedMs = 1_150L).leftMinMm)
+        assertEquals(650, processor.summarize(f3, nowElapsedMs = 1_250L).leftMinMm)
+        val s4 = processor.summarize(f4, nowElapsedMs = 1_350L)
+        org.junit.Assert.assertNull("Expected LEFT to expire after 3 missing frames", s4.leftMinMm)
+        assertTrue(s4.rightMinMm != null)
+    }
 }

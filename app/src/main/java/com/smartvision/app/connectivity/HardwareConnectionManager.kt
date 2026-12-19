@@ -156,6 +156,25 @@ class HardwareConnectionManager @Inject constructor(
         } else false
     }
 
+    fun captureEngineeringDiagnostics(): com.smartvision.app.hardwarelab.EngineeringDiagnosticsSnapshot {
+        val now = android.os.SystemClock.elapsedRealtime()
+        return com.smartvision.app.hardwarelab.EngineeringDiagnosticsSnapshot(
+            capturedAtElapsedMs = now,
+            selectedNetworkInfo = wifiSensorProvider.selectedNetworkInfo,
+            sensorHttpLatencyMs = wifiSensorProvider.lastHttpLatencyMs,
+            sensorFreshnessMs = wifiSensorProvider.currentSensorFreshnessMs(now),
+            consecutiveSensorErrors = wifiSensorProvider.consecutivePollErrors,
+            totalWifiRecoveries = wifiSensorProvider.totalWifiRecoveries,
+            identicalSensorPayloadCount = wifiSensorProvider.identicalPayloadCount,
+            cameraFrameAgeMs = wifiCameraManager.currentFrameAgeMs(now),
+            cameraDecodeLatencyMs = wifiCameraManager.lastDecodeLatencyMs,
+            cameraRetryCount = wifiCameraManager.streamRetryCount,
+            rawTofDistancesMm = wifiSensorProvider.lastRawTofDistancesMm?.copyOf(),
+            rawTofValidity = wifiSensorProvider.lastRawTofValidity?.copyOf(),
+            rawTofReceivedElapsedMs = wifiSensorProvider.lastRawTofReceivedElapsedMs
+        )
+    }
+
     private suspend fun stopAllStreams() {
         runCatching { wifiSensorProvider.disconnect() }
         runCatching { wifiCameraManager.stopStream() }

@@ -26,6 +26,8 @@ data class DetectorDiagnostics(
     val quantization: String = "INT8",
     val inputShape: String = "N/A",
     val outputShape: String = "N/A",
+    val inputDataType: String = "N/A",
+    val outputDataType: String = "N/A",
     val accelerationMode: String = "Uninitialized",
     val lastInferenceMs: Long = 0L,
     val aiFps: Float = 0f,
@@ -182,8 +184,12 @@ class ObjectDetector @Inject constructor(
         requestedSize: Int,
         preferGpu: Boolean
     ): AiModelStatus {
-        val inShape = interp.getInputTensor(0).shape()
-        val outShape = interp.getOutputTensor(0).shape()
+        val inTensor = interp.getInputTensor(0)
+        val outTensor = interp.getOutputTensor(0)
+        val inShape = inTensor.shape()
+        val outShape = outTensor.shape()
+        val inDataType = inTensor.dataType().name
+        val outDataType = outTensor.dataType().name
         inputSize = if (inShape.size >= 3) inShape[1] else requestedSize
         outputDim1 = if (outShape.size >= 2) outShape[1] else 300
         outputDim2 = if (outShape.size >= 3) outShape[2] else 6
@@ -207,6 +213,8 @@ class ObjectDetector @Inject constructor(
             quantization = quantLabel,
             inputShape = inShape.contentToString(),
             outputShape = outShape.contentToString(),
+            inputDataType = inDataType,
+            outputDataType = outDataType,
             accelerationMode = accelLabel
         )
         return AiModelStatus.READY

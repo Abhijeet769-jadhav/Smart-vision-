@@ -69,6 +69,9 @@ class GuidanceEngine @Inject constructor(
     private val _lastStatusError = MutableStateFlow<String?>(null)
     val lastStatusError: StateFlow<String?> = _lastStatusError.asStateFlow()
 
+    private val _lastHazardToTtsDispatchMs = MutableStateFlow(0L)
+    val lastHazardToTtsDispatchMs: StateFlow<Long> = _lastHazardToTtsDispatchMs.asStateFlow()
+
     private var latestSettings = AppSettings()
     private var fusionObserverJob: Job? = null
     private var previousSensorState: ConnectionState = ConnectionState.DISCONNECTED
@@ -137,17 +140,20 @@ class GuidanceEngine @Inject constructor(
         alertManager.emitAlert("assist_start", "Walking assistance started.", AudioPriority.P4_STATUS)
     }
 
-    fun stopWalkingAssistance() {
+    fun stopWalkingAssistance(fromService: Boolean = false) {
         if (!_isWalkingAssistanceActive.value) return
         _isWalkingAssistanceActive.value = false
         fusionObserverJob?.cancel()
         fusionObserverJob = null
         sensorFusionEngine.stop()
         _latestHazard.value = null
+        audioPriorityManager.clearAll()
         scope.launch {
             hardwareConnectionManager.stopCameraStream()
         }
-        stopAssistanceService()
+        if (!fromService) {
+            stopAssistanceService()
+        }
         alertManager.emitAlert("assist_stop", "Walking assistance stopped.", AudioPriority.P4_STATUS)
     }
 
@@ -265,11 +271,16 @@ class GuidanceEngine @Inject constructor(
                 sensorFusionEngine.snapshot.collect { snap ->
                     _latestHazard.value = snap.activeHazard
                     snap.activeHazard?.let { hazard ->
-                        alertManager.emitAlert(
+                        val emitted = alertManager.emitAlert(
                             dedupKey = "hazard_${hazard.riskLevel.name}_${hazard.direction?.name ?: "NONE"}",
                             message = hazard.spokenMessage,
                             priority = hazard.priority
                         )
+                        if (emitted) {
+                            val latency = (android.os.SystemClock.elapsedRealtime() - hazard.timestampElapsedMs)
+                                .coerceAtLeast(0L)
+                            _lastHazardToTtsDispatchMs.value = latency
+                        }
                     }
                 }
             }

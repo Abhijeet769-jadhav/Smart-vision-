@@ -1,0 +1,74 @@
+package com.smartvision.app.hardwarelab
+
+import com.smartvision.app.domain.models.ImuSample
+import java.io.File
+
+/**
+ * Raw engineering diagnostic snapshot preserving unfiltered VL53L5CX readings,
+ * Wi-Fi network selection, HTTP latency, sensor freshness, frame age, and recovery metrics
+ * for investigations of SV-04, SV-06 (thin-obstacle rejection), and SV-07 (network routing).
+ */
+data class EngineeringDiagnosticsSnapshot(
+    val capturedAtElapsedMs: Long,
+    val selectedNetworkInfo: String,
+    val sensorHttpLatencyMs: Long,
+    val sensorFreshnessMs: Long?,
+    val consecutiveSensorErrors: Int,
+    val totalWifiRecoveries: Int,
+    val identicalSensorPayloadCount: Int = 0,
+    val cameraFrameAgeMs: Long?,
+    val cameraDecodeLatencyMs: Long,
+    val cameraRetryCount: Int,
+    val lastHazardToTtsDispatchMs: Long = 0L,
+    val rawTofDistancesMm: IntArray?,
+    val rawTofValidity: IntArray?,
+    val rawTofReceivedElapsedMs: Long
+)
+
+/**
+ * Schema contract for synchronized Camera + Raw ToF + IMU recording and offline replay.
+ * Full recorder/player implementation is deferred to the next validation-tool phase.
+ */
+data class SyncFrameRecord(
+    val monotonicElapsedMs: Long,
+    val cameraFrameSequence: Long?,
+    val cameraFrameTimestampMs: Long?,
+    val cameraJpegPath: String?,
+    val rawTofDistancesMm: IntArray?,
+    val rawTofValidity: IntArray?,
+    val tofTimestampMs: Long?,
+    val imuSample: ImuSample?
+)
+
+interface SyncFrameRecorder {
+    val isRecording: Boolean
+    fun startSession(outputDir: File): Boolean
+    fun record(entry: SyncFrameRecord)
+    fun stopSession(): File?
+}
+
+interface OfflineReplaySource {
+    fun loadSession(sessionDir: File): List<SyncFrameRecord>
+}
+
+/**
+ * Placeholder recorder wired for Hardware Test Lab readiness without active disk I/O overhead.
+ */
+class DeferredSyncSessionRecorder : SyncFrameRecorder {
+    override var isRecording: Boolean = false
+        private set
+
+    override fun startSession(outputDir: File): Boolean {
+        isRecording = false
+        return false
+    }
+
+    override fun record(entry: SyncFrameRecord) {
+        // Deferred to next validation-tool phase.
+    }
+
+    override fun stopSession(): File? {
+        isRecording = false
+        return null
+    }
+}
