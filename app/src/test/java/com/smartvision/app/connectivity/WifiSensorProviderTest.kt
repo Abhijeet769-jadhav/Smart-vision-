@@ -24,7 +24,7 @@ class WifiSensorProviderTest {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val provider = WifiSensorProvider(ctx)
 
-        assertEquals("http://192.168.55.21/sensors", provider.sensorEndpointUrl())
+        assertEquals("http://192.168.4.21/sensors", provider.sensorEndpointUrl())
 
         provider.setHost("http://10.251.147.21:81/stream")
         assertEquals("10.251.147.21", provider.currentHost())

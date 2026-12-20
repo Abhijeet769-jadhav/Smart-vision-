@@ -1,0 +1,6 @@
+local/
+.venv/
+__pycache__/
+*.pt
+runs/
+*.log

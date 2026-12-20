@@ -4,6 +4,21 @@ package com.smartvision.app.domain.models
  * VL53L5CX 8x8 multizone Time-of-Flight frame.
  * Distances are stored in millimetres (row-major 0..63); [INVALID_DISTANCE_MM] indicates invalid/no target.
  */
+enum class AcquisitionFreshness(val label: String) {
+    CONFIRMED_FRESH("Fresh (HW seq/ts)"),
+    DUPLICATE("Duplicate Cached Sample"),
+    UNKNOWN_NO_METADATA("Unknown (No HW seq/ts)"),
+    STALE("Stale")
+}
+
+enum class MotionState(val label: String) {
+    STATIONARY("Stationary"),
+    WALKING("Walking"),
+    TURNING("Turning"),
+    WALKING_AND_TURNING("Walking + Turning"),
+    UNKNOWN("Unknown")
+}
+
 data class TofFrame(
     val sequence: Long,
     val deviceTimestampMs: Long,
@@ -13,17 +28,41 @@ data class TofFrame(
     val distancesMm: IntArray,
     val validityFlags: IntArray,
     val sensorStatus: SensorHealthStatus = SensorHealthStatus.OK,
-    val provenance: DataProvenance = DataProvenance.REAL_HARDWARE
+    val provenance: DataProvenance = DataProvenance.REAL_HARDWARE,
+    val hasPerZoneStatus: Boolean = false,
+    val acquisitionFreshness: AcquisitionFreshness = AcquisitionFreshness.UNKNOWN_NO_METADATA,
+    val isDuplicateAcquisition: Boolean = false,
+    val rebootDetected: Boolean = false
 ) {
     init {
         require(distancesMm.size == rows * columns) { "distancesMm must contain rows*columns elements" }
         require(validityFlags.size == rows * columns) { "validityFlags must contain rows*columns elements" }
     }
 
+    /**
+     * ST VL53L5CX UM2884 validity semantics:
+     * - Raw status 5 = valid hit (high confidence)
+     * - Raw status 6 or 9 = lower confidence hit
+     * - Raw status 1 = NOT a valid hit (sigma failure / rejected)
+     * - VALIDITY_UNKNOWN (-1) = legacy firmware packet without per-zone status (range-checked only)
+     */
     fun isZoneValid(index: Int): Boolean {
         val d = distancesMm[index]
+        if (d !in MIN_VALID_MM..MAX_VALID_MM) return false
         val v = validityFlags[index]
-        return d in MIN_VALID_MM..MAX_VALID_MM && (v == 5 || v == 9 || v == 1)
+        return when {
+            v == ST_STATUS_VALID || v == ST_STATUS_LOW_CONF_6 || v == ST_STATUS_LOW_CONF_9 -> true
+            v == VALIDITY_UNKNOWN && !hasPerZoneStatus -> true
+            else -> false
+        }
+    }
+
+    fun zoneConfidence(index: Int): Float = when {
+        !isZoneValid(index) -> 0f
+        validityFlags[index] == ST_STATUS_VALID -> 1.0f
+        validityFlags[index] == ST_STATUS_LOW_CONF_6 || validityFlags[index] == ST_STATUS_LOW_CONF_9 -> 0.55f
+        validityFlags[index] == VALIDITY_UNKNOWN -> 0.45f
+        else -> 0f
     }
 
     override fun equals(other: Any?): Boolean {
@@ -49,6 +88,10 @@ data class TofFrame(
 
     companion object {
         const val INVALID_DISTANCE_MM = 0xFFFF
+        const val VALIDITY_UNKNOWN = -1
+        const val ST_STATUS_VALID = 5
+        const val ST_STATUS_LOW_CONF_6 = 6
+        const val ST_STATUS_LOW_CONF_9 = 9
         const val MIN_VALID_MM = 20
         const val MAX_VALID_MM = 4_000
     }
@@ -78,12 +121,18 @@ data class TofRegionSummary(
     val rightClosingSpeedMps: Float = 0f,
     val maxClosingSpeedMps: Float = 0f,
     val minTimeToCollisionSec: Float? = null,
-    val timestampElapsedMs: Long = 0L
+    val timestampElapsedMs: Long = 0L,
+    val rawNearestMm: Int? = null,
+    val secondNearestMm: Int? = null,
+    val spikeRejected: Boolean = false,
+    val hasPerZoneStatus: Boolean = false,
+    val acquisitionFreshness: AcquisitionFreshness = AcquisitionFreshness.UNKNOWN_NO_METADATA,
+    val isDuplicateAcquisition: Boolean = false
 )
 
 /**
- * LSM6DS0 6-axis IMU sample (accelerometer in m/s^2, gyroscope in deg/s).
- * Note: LSM6DS0 has no magnetometer; yawDeltaDeg is relative only and subject to drift.
+ * LSM6DS0/LSM6DSO 6-axis IMU sample (accelerometer in m/s^2, gyroscope in deg/s).
+ * Note: 6-axis IMU has no magnetometer; relativeYawDeg reflects drift-prone gyro integration.
  */
 data class ImuSample(
     val sequence: Long,
@@ -98,6 +147,9 @@ data class ImuSample(
     val rollDeg: Float = 0f,
     val pitchDeg: Float = 0f,
     val relativeYawDeg: Float = 0f,
+    val motionState: MotionState = MotionState.UNKNOWN,
+    val motionConfidence: Float = 0f,
+    val yawDriftUncertain: Boolean = true,
     val sensorStatus: SensorHealthStatus = SensorHealthStatus.OK,
     val provenance: DataProvenance = DataProvenance.REAL_HARDWARE
 )

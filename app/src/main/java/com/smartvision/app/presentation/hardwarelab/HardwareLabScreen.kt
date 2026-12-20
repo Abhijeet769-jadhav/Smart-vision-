@@ -54,6 +54,11 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
     val selfTestReport by viewModel.selfTestReport.collectAsStateWithLifecycle()
     val lastSingleTest by viewModel.lastSingleTestResult.collectAsStateWithLifecycle()
     val lastTestDetections by viewModel.lastTestDetections.collectAsStateWithLifecycle()
+    val engDiag by viewModel.engineeringDiagnostics.collectAsStateWithLifecycle()
+    val traceEntries by viewModel.decisionTraceEntries.collectAsStateWithLifecycle()
+    val shadowFusion by viewModel.shadowFusionEnabled.collectAsStateWithLifecycle()
+    val recordingPath by viewModel.recordingSessionPath.collectAsStateWithLifecycle()
+    val calMsg by viewModel.lastCalibrationMessage.collectAsStateWithLifecycle()
     val lastExportPath by viewModel.lastExportPath.collectAsStateWithLifecycle()
 
     var selectedZone by remember { mutableStateOf<Int?>(null) }
@@ -215,6 +220,122 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                     Text("${res.componentName}: ${res.status.label}", fontWeight = FontWeight.Bold)
                     Text(res.details, style = MaterialTheme.typography.bodySmall)
                 }
+            }
+        }
+
+        // Engineering Diagnostics (Test tab only; recording/replay deferred)
+        SectionHeading("Engineering Diagnostics")
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedButton(
+                    onClick = { viewModel.refreshEngineeringDiagnostics() },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                ) { Text("Refresh Diagnostics") }
+                Text(
+                    "Recording: ${if (recordingPath != null) "Session saved ($recordingPath)" else "Off (opt-in JSONL, no mic/media by default)"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.startOptInRecording() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Record") }
+                    OutlinedButton(
+                        onClick = { viewModel.stopOptInRecording() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Stop Rec") }
+                    OutlinedButton(
+                        onClick = { viewModel.deleteLastRecordedSession() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Delete") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = shadowFusion,
+                        onClick = { viewModel.setShadowFusionEnabled(!shadowFusion) },
+                        label = { Text("Shadow 2D Fusion") }
+                    )
+                    FilterChip(
+                        selected = settings.calibration.zoneMapping.flipHorizontal,
+                        onClick = { viewModel.toggleTofFlipHorizontal() },
+                        label = { Text("Flip H") }
+                    )
+                    FilterChip(
+                        selected = settings.calibration.zoneMapping.flipVertical,
+                        onClick = { viewModel.toggleTofFlipVertical() },
+                        label = { Text("Flip V") }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.captureImuBias() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("IMU Bias") }
+                    OutlinedButton(
+                        onClick = { viewModel.zeroImuReference() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Zero Ref") }
+                    OutlinedButton(
+                        onClick = { viewModel.rollbackCalibration() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Reset Cal") }
+                }
+                calMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) }
+                fusionSnapshot.shadowComparisonNote?.let {
+                    Text("Shadow: $it", style = MaterialTheme.typography.bodySmall)
+                }
+                if (traceEntries.isNotEmpty()) {
+                    Text(
+                        "Recent Trace (${traceEntries.size}): " + traceEntries.takeLast(3).joinToString(" | ") { e ->
+                            "${e.hazardId ?: "-"}:${e.riskBefore}->${e.riskAfter}${e.suppressionReason?.let { "($it)" } ?: ""}"
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                engDiag?.let { d ->
+                    Text(
+                        "Clock: ${d.hardwareCaptureTimestampStatus}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text("Network: ${d.selectedNetworkInfo}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Sensor Age: ${d.sensorFreshnessMs?.let { "$it ms" } ?: "Unknown"} | HTTP: ${d.sensorHttpLatencyMs} ms",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Wi-Fi Err/Rec/Identical: ${d.consecutiveSensorErrors} / ${d.totalWifiRecoveries} / ${d.identicalSensorPayloadCount}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Camera Age (SOI): ${d.cameraFrameAgeMs?.let { "$it ms" } ?: "Unknown"} | Decode: ${d.cameraDecodeLatencyMs} ms | Retries: ${d.cameraRetryCount}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Inference: ${d.inferenceLatencyMs} ms (${"%.1f".format(d.aiFps)} FPS) | ${d.activeResolution}p ${d.accelerationBackend} | in=${d.modelInputDataType} out=${d.modelOutputDataType}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Hazard: ${d.hazardRiskLevel} / ${d.hazardDirection} | obj=${d.hazardObjectLabel ?: "none"} | dist=${d.hazardDistanceMm?.let { "$it mm" } ?: "none"} | reliable=${d.hazardDistanceReliable}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Hazard->TTS Dispatch: ${d.lastHazardToTtsDispatchMs} ms",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Raw ToF (mm): ${d.rawTofDistancesMm?.joinToString(",") ?: "Unavailable"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Raw ToF Validity: ${d.rawTofValidity?.joinToString(",") ?: "Unavailable"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                } ?: Text(
+                    "Tap Refresh Diagnostics or Export TXT/JSON to snapshot live telemetry.",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
 

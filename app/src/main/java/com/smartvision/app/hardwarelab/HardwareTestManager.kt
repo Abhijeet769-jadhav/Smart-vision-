@@ -1,10 +1,13 @@
 package com.smartvision.app.hardwarelab
 
 import android.content.Context
+import com.smartvision.app.ai.ModelManager
+import com.smartvision.app.ai.SensorFusionEngine
 import com.smartvision.app.connectivity.HardwareConnectionManager
 import com.smartvision.app.domain.models.ComponentTestResult
 import com.smartvision.app.domain.models.DetectionResult
 import com.smartvision.app.domain.models.HardwareSelfTestReport
+import com.smartvision.app.guidance.GuidanceEngine
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +30,10 @@ class HardwareTestManager @Inject constructor(
     val imuTester: ImuTester,
     val objectDetectionTester: ObjectDetectionTester,
     val audioAndMicTester: AudioAndMicTester,
-    private val guidanceEngine: com.smartvision.app.guidance.GuidanceEngine
+    private val guidanceEngine: GuidanceEngine,
+    private val sensorFusionEngine: SensorFusionEngine,
+    private val modelManager: ModelManager,
+    val decisionTraceBuffer: DecisionTraceBuffer
 ) {
     private val _lastExportPath = MutableStateFlow<String?>(null)
     val lastExportPath: StateFlow<String?> = _lastExportPath.asStateFlow()
@@ -38,12 +44,107 @@ class HardwareTestManager @Inject constructor(
     private val _lastTestDetections = MutableStateFlow<List<DetectionResult>>(emptyList())
     val lastTestDetections: StateFlow<List<DetectionResult>> = _lastTestDetections.asStateFlow()
 
-    val syncFrameRecorder: SyncFrameRecorder = DeferredSyncSessionRecorder()
+    private val _engineeringDiagnostics = MutableStateFlow<EngineeringDiagnosticsSnapshot?>(null)
+    val engineeringDiagnostics: StateFlow<EngineeringDiagnosticsSnapshot?> = _engineeringDiagnostics.asStateFlow()
 
-    fun captureEngineeringDiagnostics(): EngineeringDiagnosticsSnapshot =
-        hardwareConnectionManager.captureEngineeringDiagnostics().copy(
-            lastHazardToTtsDispatchMs = guidanceEngine.lastHazardToTtsDispatchMs.value
+    val syncFrameRecorder: SyncFrameRecorder = LocalJsonlSessionRecorder()
+    private val _recordingSessionPath = MutableStateFlow<String?>(null)
+    val recordingSessionPath: StateFlow<String?> = _recordingSessionPath.asStateFlow()
+    private val _shadowFusionEnabled = MutableStateFlow(false)
+    val shadowFusionEnabled: StateFlow<Boolean> = _shadowFusionEnabled.asStateFlow()
+    private val _lastCalibrationMessage = MutableStateFlow<String?>(null)
+    val lastCalibrationMessage: StateFlow<String?> = _lastCalibrationMessage.asStateFlow()
+
+    fun setShadowFusionEnabled(enabled: Boolean) {
+        _shadowFusionEnabled.value = enabled
+        sensorFusionEngine.shadowFusionEnabled = enabled
+    }
+
+    fun captureImuBias(): com.smartvision.app.connectivity.BiasCalibrationResult {
+        val res = hardwareConnectionManager.captureImuStationaryBiasWithDetails()
+        _lastCalibrationMessage.value = res.message
+        return res
+    }
+
+    fun zeroImuReference() {
+        hardwareConnectionManager.zeroImuReference()
+        _lastCalibrationMessage.value = "IMU zero reference set (yaw drift remains uncertain)."
+    }
+
+    fun resetImuCalibration() {
+        hardwareConnectionManager.resetImuCalibration()
+        _lastCalibrationMessage.value = "IMU bias and zero offsets reset."
+    }
+
+    fun startOptInRecording(): String? {
+        val dir = java.io.File(context.filesDir, "validation_sessions/sess_${System.currentTimeMillis()}")
+        val ok = (syncFrameRecorder as? LocalJsonlSessionRecorder)?.startSession(
+            outputDir = dir,
+            manifestMetadata = mapOf(
+                "version_name" to com.smartvision.app.BuildConfig.VERSION_NAME,
+                "model" to modelManager.diagnostics.value.modelPath,
+                "shadow_fusion" to _shadowFusionEnabled.value.toString()
+            )
+        ) ?: false
+        return if (ok) {
+            _recordingSessionPath.value = dir.absolutePath
+            dir.absolutePath
+        } else null
+    }
+
+    fun recordCurrentSnapshotIfActive() {
+        if (!syncFrameRecorder.isRecording) return
+        val diag = captureEngineeringDiagnostics()
+        val cam = hardwareConnectionManager.latestCameraFrame.value
+        val imu = hardwareConnectionManager.sensorData.value.imu
+        syncFrameRecorder.record(
+            SyncFrameRecord(
+                monotonicElapsedMs = diag.capturedAtElapsedMs,
+                cameraFrameSequence = cam?.sequence,
+                cameraFrameTimestampMs = cam?.timestampElapsedMs,
+                cameraJpegPath = null, // No raw camera media written by default
+                rawTofDistancesMm = diag.rawTofDistancesMm,
+                rawTofValidity = diag.rawTofValidity,
+                tofTimestampMs = diag.rawTofReceivedElapsedMs.takeIf { it > 0L },
+                imuSample = imu
+            )
         )
+    }
+
+    fun stopOptInRecording(): String? {
+        val dir = syncFrameRecorder.stopSession()
+        return dir?.absolutePath ?: _recordingSessionPath.value
+    }
+
+    fun deleteLastRecordedSession() {
+        val path = _recordingSessionPath.value ?: return
+        runCatching { (syncFrameRecorder as? LocalJsonlSessionRecorder)?.deleteSession(java.io.File(path)) }
+        _recordingSessionPath.value = null
+    }
+
+    fun captureEngineeringDiagnostics(): EngineeringDiagnosticsSnapshot {
+        val base = hardwareConnectionManager.captureEngineeringDiagnostics()
+        val fusion = sensorFusionEngine.snapshot.value
+        val modelDiag = modelManager.diagnostics.value
+        val hazard = fusion.activeHazard ?: guidanceEngine.latestHazard.value
+        return base.copy(
+            inferenceLatencyMs = fusion.inferenceLatencyMs.takeIf { it > 0L } ?: modelDiag.lastInferenceMs,
+            aiFps = fusion.aiFps.takeIf { it > 0f } ?: modelDiag.aiFps,
+            activeResolution = modelDiag.activeInputSize,
+            accelerationBackend = modelDiag.accelerationMode,
+            modelInputDataType = modelDiag.inputDataType,
+            modelOutputDataType = modelDiag.outputDataType,
+            hazardRiskLevel = hazard?.riskLevel?.name ?: "NONE",
+            hazardDirection = hazard?.direction?.name ?: "NONE",
+            hazardObjectLabel = hazard?.objectLabel,
+            hazardDistanceMm = hazard?.distanceMm,
+            hazardDistanceReliable = hazard?.distanceReliable ?: false,
+            hazardSpokenMessage = hazard?.spokenMessage,
+            lastHazardToTtsDispatchMs = guidanceEngine.lastHazardToTtsDispatchMs.value
+        ).also {
+            _engineeringDiagnostics.value = it
+        }
+    }
 
     suspend fun runAllTests(): HardwareSelfTestReport = selfTestRunner.runAllTests()
 
@@ -92,7 +193,9 @@ class HardwareTestManager @Inject constructor(
     }
 
     suspend fun exportReport(format: ReportExportFormat): String {
-        val report = selfTestRunner.latestReport.value ?: selfTestRunner.runAllTests()
+        val diag = captureEngineeringDiagnostics()
+        val baseReport = selfTestRunner.latestReport.value ?: selfTestRunner.runAllTests()
+        val report = baseReport.copy(engineeringDiagnostics = diag)
         val file = reportExporter.writeReportFile(report, format)
         _lastExportPath.value = file.absolutePath
         return file.absolutePath

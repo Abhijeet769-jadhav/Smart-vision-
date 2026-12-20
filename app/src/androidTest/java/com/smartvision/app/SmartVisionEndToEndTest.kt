@@ -39,7 +39,7 @@ class SmartVisionEndToEndTest {
         rule.waitUntil(timeoutMillis = 5_000L) {
             rule.onAllNodesWithText("SmartVision Glasses (Wi-Fi)").fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("192.168.55.21").assertIsDisplayed()
+        rule.onNodeWithText("192.168.4.21").assertIsDisplayed()
         rule.onNodeWithText("Open Android Bluetooth Settings").performScrollTo().assertIsDisplayed()
 
         // Screen 3: Navigate tab

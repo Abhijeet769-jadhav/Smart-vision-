@@ -24,5 +24,6 @@ data class HardwareSelfTestReport(
     val packetRateHz: Float,
     val cameraFps: Float,
     val cameraResolution: String,
-    val knownLimitations: List<String>
+    val knownLimitations: List<String>,
+    val engineeringDiagnostics: com.smartvision.app.hardwarelab.EngineeringDiagnosticsSnapshot? = null
 )

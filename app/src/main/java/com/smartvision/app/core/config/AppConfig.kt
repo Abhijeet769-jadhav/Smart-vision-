@@ -36,17 +36,36 @@ data class TofZoneMappingConfig(
     val flipVertical: Boolean = false
 )
 
+data class ImuAxisRemap(
+    val accelXSource: Int = 0, val accelXSign: Float = 1f,
+    val accelYSource: Int = 1, val accelYSign: Float = 1f,
+    val accelZSource: Int = 2, val accelZSign: Float = 1f,
+    val gyroXSource: Int = 0, val gyroXSign: Float = 1f,
+    val gyroYSource: Int = 1, val gyroYSign: Float = 1f,
+    val gyroZSource: Int = 2, val gyroZSign: Float = 1f
+)
+
 /**
  * Geometric & temporal calibration aligning camera FOV with VL53L5CX 8x8 zones and Madgwick AHRS.
+ * Historical defaults (62/45 deg, 350 ms) are uncalibrated baselines pending physical measurement.
  */
 data class CameraToTofCalibration(
+    val version: Int = 1,
+    val glassesId: String = "uncalibrated-default",
+    val mountProfile: String = "unverified",
+    val firmwareNote: String = "unknown",
+    val calibrationVerified: Boolean = false,
+    val residualErrorMm: Float? = null,
     val horizontalOffsetFraction: Float = 0f,
     val verticalOffsetFraction: Float = 0f,
     val cameraHorizontalFovDeg: Float = 62f,
+    val cameraVerticalFovDeg: Float = 49f,
     val tofHorizontalFovDeg: Float = 45f,
+    val tofVerticalFovDeg: Float = 45f,
     val timeSyncToleranceMs: Long = 350L,
     val madgwickBeta: Float = 0.08f,
-    val zoneMapping: TofZoneMappingConfig = TofZoneMappingConfig()
+    val zoneMapping: TofZoneMappingConfig = TofZoneMappingConfig(),
+    val imuAxisRemap: ImuAxisRemap = ImuAxisRemap()
 )
 
 data class AppSettings(
@@ -63,13 +82,15 @@ data class AppSettings(
     val criticalCooldownMs: Long = 1_200L,
     val performanceProfile: PerformanceProfileMode = PerformanceProfileMode.AUTO,
     val preferGpuAcceleration: Boolean = false,
+    val useCalibratedShadowFusion: Boolean = false,
+    val useBrightnessEnhancement: Boolean = false,
     val calibration: CameraToTofCalibration = CameraToTofCalibration()
 ) {
     companion object {
-        const val DEFAULT_ESP32_IP = "192.168.55.21"
-        const val DEFAULT_ESP32_STREAM_URL = "http://192.168.55.21:81/stream"
-        const val DEFAULT_ESP32_SENSOR_URL = "http://192.168.55.21/sensors"
-        const val DEFAULT_ESP32_DASHBOARD_URL = "http://192.168.55.21/"
+        const val DEFAULT_ESP32_IP = "192.168.4.21"
+        const val DEFAULT_ESP32_STREAM_URL = "http://192.168.4.21:81/stream"
+        const val DEFAULT_ESP32_SENSOR_URL = "http://192.168.4.21/sensors"
+        const val DEFAULT_ESP32_DASHBOARD_URL = "http://192.168.4.21/"
         const val DEFAULT_TARGET_WIDTH = 320
         const val DEFAULT_TARGET_HEIGHT = 240
 

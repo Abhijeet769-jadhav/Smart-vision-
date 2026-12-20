@@ -48,6 +48,24 @@ class DiagnosticReportExporter @Inject constructor(
             val lat = res.measuredLatencyMs?.let { " (${it} ms)" } ?: ""
             appendLine("- ${res.componentName}: ${res.status.label}$lat -> ${res.details}")
         }
+        report.engineeringDiagnostics?.let { d ->
+            appendLine()
+            appendLine("=== ENGINEERING DIAGNOSTICS ===")
+            appendLine("Clock Domain: ${d.hardwareCaptureTimestampStatus}")
+            appendLine("Selected Network: ${d.selectedNetworkInfo}")
+            appendLine("Sensor Response Age: ${d.sensorFreshnessMs?.let { "$it ms" } ?: "Unknown"}")
+            appendLine("Sensor HTTP Latency: ${d.sensorHttpLatencyMs} ms")
+            appendLine("Sensor Errors / Recoveries / Identical Payloads: ${d.consecutiveSensorErrors} / ${d.totalWifiRecoveries} / ${d.identicalSensorPayloadCount}")
+            appendLine("Camera Frame Age (SOI): ${d.cameraFrameAgeMs?.let { "$it ms" } ?: "Unknown"}")
+            appendLine("Camera Decode Latency: ${d.cameraDecodeLatencyMs} ms | Retries: ${d.cameraRetryCount}")
+            appendLine("Inference: ${d.inferenceLatencyMs} ms (${"%.1f".format(d.aiFps)} FPS) | ${d.activeResolution}p | ${d.accelerationBackend} | in=${d.modelInputDataType} out=${d.modelOutputDataType}")
+            appendLine("Hazard Decision: ${d.hazardRiskLevel} / ${d.hazardDirection} | obj=${d.hazardObjectLabel ?: "none"} | dist=${d.hazardDistanceMm?.let { "$it mm" } ?: "none"} | reliable=${d.hazardDistanceReliable}")
+            appendLine("Hazard Message: ${d.hazardSpokenMessage ?: "none"}")
+            appendLine("Hazard-to-TTS Dispatch Latency: ${d.lastHazardToTtsDispatchMs} ms")
+            appendLine("Raw ToF Received (elapsedRealtime): ${if (d.rawTofReceivedElapsedMs > 0L) "${d.rawTofReceivedElapsedMs} ms" else "Unknown"}")
+            appendLine("Raw ToF Distances (mm): ${d.rawTofDistancesMm?.joinToString(",") ?: "Unavailable"}")
+            appendLine("Raw ToF Validity Flags: ${d.rawTofValidity?.joinToString(",") ?: "Unavailable"}")
+        }
         appendLine()
         appendLine("=== KNOWN LIMITATIONS ===")
         report.knownLimitations.forEach { appendLine("* $it") }
@@ -59,6 +77,15 @@ class DiagnosticReportExporter @Inject constructor(
             val escapedDetails = res.details.replace("\"", "\"\"")
             appendLine(
                 "\"${report.generatedAtIso}\",\"${report.testModeLabel}\",\"${res.componentName}\",\"${res.status.label}\",${res.measuredLatencyMs ?: ""},\"$escapedDetails\""
+            )
+        }
+        report.engineeringDiagnostics?.let { d ->
+            val rawDist = d.rawTofDistancesMm?.joinToString(" ") ?: "Unavailable"
+            val rawVal = d.rawTofValidity?.joinToString(" ") ?: "Unavailable"
+            val summary = "net=${d.selectedNetworkInfo};sensorAgeMs=${d.sensorFreshnessMs ?: "unknown"};httpMs=${d.sensorHttpLatencyMs};err=${d.consecutiveSensorErrors};rec=${d.totalWifiRecoveries};identical=${d.identicalSensorPayloadCount};camAgeMs=${d.cameraFrameAgeMs ?: "unknown"};decodeMs=${d.cameraDecodeLatencyMs};camRetry=${d.cameraRetryCount};infMs=${d.inferenceLatencyMs};aiFps=${"%.1f".format(d.aiFps)};ttsDispatchMs=${d.lastHazardToTtsDispatchMs};hazard=${d.hazardRiskLevel}/${d.hazardDirection}/${d.hazardDistanceMm ?: "none"}/reliable=${d.hazardDistanceReliable};hwTs=${d.hardwareCaptureTimestampStatus};rawTof=[$rawDist];rawVal=[$rawVal]"
+                .replace("\"", "\"\"")
+            appendLine(
+                "\"${report.generatedAtIso}\",\"${report.testModeLabel}\",\"Engineering Diagnostics\",\"Recorded\",${d.inferenceLatencyMs},\"$summary\""
             )
         }
     }
@@ -83,6 +110,41 @@ class DiagnosticReportExporter @Inject constructor(
             )
         }
         root.put("components", resultsArr)
+
+        report.engineeringDiagnostics?.let { d ->
+            root.put(
+                "engineering_diagnostics",
+                JSONObject().apply {
+                    put("captured_at_elapsed_ms", d.capturedAtElapsedMs)
+                    put("hw_capture_timestamp_status", d.hardwareCaptureTimestampStatus)
+                    put("selected_network", d.selectedNetworkInfo)
+                    put("sensor_response_age_ms", d.sensorFreshnessMs ?: JSONObject.NULL)
+                    put("sensor_http_latency_ms", d.sensorHttpLatencyMs)
+                    put("consecutive_sensor_errors", d.consecutiveSensorErrors)
+                    put("total_wifi_recoveries", d.totalWifiRecoveries)
+                    put("identical_sensor_payload_count", d.identicalSensorPayloadCount)
+                    put("camera_frame_age_ms", d.cameraFrameAgeMs ?: JSONObject.NULL)
+                    put("camera_decode_latency_ms", d.cameraDecodeLatencyMs)
+                    put("camera_retry_count", d.cameraRetryCount)
+                    put("inference_latency_ms", d.inferenceLatencyMs)
+                    put("ai_fps", d.aiFps)
+                    put("active_resolution", d.activeResolution)
+                    put("acceleration_backend", d.accelerationBackend)
+                    put("model_input_data_type", d.modelInputDataType)
+                    put("model_output_data_type", d.modelOutputDataType)
+                    put("hazard_risk_level", d.hazardRiskLevel)
+                    put("hazard_direction", d.hazardDirection)
+                    put("hazard_object_label", d.hazardObjectLabel ?: JSONObject.NULL)
+                    put("hazard_distance_mm", d.hazardDistanceMm ?: JSONObject.NULL)
+                    put("hazard_distance_reliable", d.hazardDistanceReliable)
+                    put("hazard_spoken_message", d.hazardSpokenMessage ?: JSONObject.NULL)
+                    put("hazard_to_tts_dispatch_ms", d.lastHazardToTtsDispatchMs)
+                    put("raw_tof_received_elapsed_ms", if (d.rawTofReceivedElapsedMs > 0L) d.rawTofReceivedElapsedMs else JSONObject.NULL)
+                    put("raw_tof_distances_mm", d.rawTofDistancesMm?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
+                    put("raw_tof_validity", d.rawTofValidity?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
+                }
+            )
+        }
 
         val limArr = JSONArray()
         report.knownLimitations.forEach { limArr.put(it) }

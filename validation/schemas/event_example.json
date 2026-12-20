@@ -1,0 +1,44 @@
+{
+  "purpose": "Schema example only. Synthetic values, never a measured encounter.",
+  "truth": {
+    "mode": "SCRIPTED",
+    "session": "fixture-01",
+    "event": "E1",
+    "target": "H1",
+    "start_ms": 2000,
+    "due_ms": 2500,
+    "end_ms": 9000,
+    "action": "CAUTION",
+    "required": true,
+    "side": "CENTRE",
+    "class": "chair",
+    "range_m": 1.2,
+    "allow": [
+      "class",
+      "side",
+      "metres"
+    ],
+    "max_initial": 1,
+    "label_status": "FIXTURE"
+  },
+  "prediction": {
+    "session": "fixture-01",
+    "pred_id": "P1",
+    "hazard_id": "app-7",
+    "at_ms": 2190,
+    "stage": "DISPATCH",
+    "action": "CAUTION",
+    "side": "CENTRE",
+    "class": "chair",
+    "range_m": 1.2,
+    "text": "Chair ahead, 1.2 metres.",
+    "evidence": [
+      "cam-31",
+      "tof-11"
+    ],
+    "audible_ms": null
+  },
+  "independent_correspondence_for_scorer_only": {
+    "H1": "app-7"
+  }
+}

@@ -2,6 +2,7 @@ package com.smartvision.app.connectivity
 
 import android.os.SystemClock
 import com.smartvision.app.core.config.TofZoneMappingConfig
+import com.smartvision.app.domain.models.AcquisitionFreshness
 import com.smartvision.app.domain.models.SensorHealthStatus
 import com.smartvision.app.domain.models.TofFrame
 import com.smartvision.app.domain.models.TofRegionSummary
@@ -10,10 +11,10 @@ import kotlin.math.roundToInt
 
 /**
  * Processes VL53L5CX 8x8 distance frames:
- * - Filters invalid zones and isolated single-zone spikes
- * - Applies configurable left/centre/right mapping and orientation flips
- * - Applies Adaptive EMA smoothing (responsive on rapid approach, steady when stationary)
- * - Estimates relative closing speed (m/s) and Time-To-Collision (TTC)
+ * - Filters invalid zones per ST UM2884 semantics (5 valid, 6/9 low-conf, 1 rejected)
+ * - Logs rawNearestMm / secondNearestMm / spikeRejected without dropping unknown thin obstacles blindly
+ * - Skips duplicate cached acquisitions so 10 Hz HTTP polling of 5 Hz depth never inflates speed/TTC
+ * - Expires stale outputs even when streams stall completely via [expireIfStale]
  */
 class TofProcessor(
     private val staleThresholdMs: Long = 2_000L,
@@ -38,6 +39,8 @@ class TofProcessor(
     private var smoothCentreSpeed: Float = 0f
     private var smoothRightSpeed: Float = 0f
 
+    private var lastSummary: TofRegionSummary? = null
+
     fun reset() {
         emaLeftMm = null
         emaCentreMm = null
@@ -52,6 +55,33 @@ class TofProcessor(
         smoothLeftSpeed = 0f
         smoothCentreSpeed = 0f
         smoothRightSpeed = 0f
+        lastSummary = null
+    }
+
+    fun expireIfStale(nowElapsedMs: Long = SystemClock.elapsedRealtime()): TofRegionSummary? {
+        val current = lastSummary ?: return null
+        if ((nowElapsedMs - current.timestampElapsedMs) > staleThresholdMs) {
+            reset()
+            return current.copy(
+                leftMinMm = null,
+                centreMinMm = null,
+                rightMinMm = null,
+                leftClosingSpeedMps = 0f,
+                centreClosingSpeedMps = 0f,
+                rightClosingSpeedMps = 0f,
+                maxClosingSpeedMps = 0f,
+                minTimeToCollisionSec = null,
+                isFresh = false,
+                acquisitionFreshness = AcquisitionFreshness.STALE
+            )
+        }
+        return current
+    }
+
+    fun rawIndexForDisplay(row: Int, col: Int, mapping: TofZoneMappingConfig, rows: Int = 8, cols: Int = 8): Int {
+        val mappedRow = if (mapping.flipVertical) (rows - 1 - row) else row
+        val mappedCol = if (mapping.flipHorizontal) (cols - 1 - col) else col
+        return mappedRow * cols + mappedCol
     }
 
     fun summarize(
@@ -62,6 +92,24 @@ class TofProcessor(
         val isFresh = (nowElapsedMs - frame.receivedAtElapsedMs) <= staleThresholdMs &&
             frame.sensorStatus == SensorHealthStatus.OK
 
+        // Reset filter & speed state cleanly across ESP32 reboot or major gap (> 1500 ms)
+        val prevTsCheck = prevTimestampMs
+        if (frame.rebootDetected || (prevTsCheck != null && (frame.receivedAtElapsedMs - prevTsCheck) > 1_500L)) {
+            reset()
+        }
+
+        // Do not integrate confirmed duplicate cached samples into EMA, speed, TTC, or miss counts
+        if (frame.isDuplicateAcquisition) {
+            val cached = lastSummary
+            if (cached != null) {
+                return cached.copy(
+                    isFresh = isFresh,
+                    acquisitionFreshness = AcquisitionFreshness.DUPLICATE,
+                    isDuplicateAcquisition = true
+                )
+            }
+        }
+
         val validValues = mutableListOf<Int>()
         val leftValues = mutableListOf<Int>()
         val centreValues = mutableListOf<Int>()
@@ -69,9 +117,7 @@ class TofProcessor(
 
         for (r in 0 until frame.rows) {
             for (c in 0 until frame.columns) {
-                val mappedRow = if (mapping.flipVertical) (frame.rows - 1 - r) else r
-                val mappedCol = if (mapping.flipHorizontal) (frame.columns - 1 - c) else c
-                val idx = mappedRow * frame.columns + mappedCol
+                val idx = rawIndexForDisplay(r, c, mapping, frame.rows, frame.columns)
                 if (!frame.isZoneValid(idx)) continue
 
                 val dist = frame.distancesMm[idx]
@@ -84,12 +130,19 @@ class TofProcessor(
             }
         }
 
+        val sortedAll = validValues.sorted()
+        val rawNearest = sortedAll.firstOrNull()
+        val secondNearest = sortedAll.getOrNull(1)
+
         val leftFiltered = robustRegionMin(leftValues)
         val centreFiltered = robustRegionMin(centreValues)
         val rightFiltered = robustRegionMin(rightValues)
+        val anySpikeRejected =
+            (leftValues.isNotEmpty() && leftFiltered != leftValues.minOrNull()) ||
+                (centreValues.isNotEmpty() && centreFiltered != centreValues.minOrNull()) ||
+                (rightValues.isNotEmpty() && rightFiltered != rightValues.minOrNull())
 
-        // SV-02 fix: expire regional EMA & closing speed when a region is completely invalid
-        // for maxMissingRegionFrames consecutive frames so vanished obstacles do not persist.
+        // SV-02 fix: expire regional EMA & closing speed after maxMissingRegionFrames invalid frames
         if (leftFiltered == null) {
             missingLeftFrames++
             if (missingLeftFrames >= maxMissingRegionFrames) {
@@ -126,7 +179,7 @@ class TofProcessor(
 
         val sampleTime = frame.receivedAtElapsedMs
         val prevTs = prevTimestampMs
-        if (prevTs != null && sampleTime > prevTs) {
+        if (prevTs != null && sampleTime > prevTs && !frame.isDuplicateAcquisition) {
             val dtSec = ((sampleTime - prevTs).coerceIn(30L, 1_500L)) / 1000f
             smoothLeftSpeed = updateClosingSpeed(prevLeftMm, emaLeftMm, dtSec, smoothLeftSpeed)
             smoothCentreSpeed = updateClosingSpeed(prevCentreMm, emaCentreMm, dtSec, smoothCentreSpeed)
@@ -159,13 +212,21 @@ class TofProcessor(
             rightClosingSpeedMps = smoothRightSpeed,
             maxClosingSpeedMps = maxClosing,
             minTimeToCollisionSec = minTtc,
-            timestampElapsedMs = sampleTime
-        )
+            timestampElapsedMs = sampleTime,
+            rawNearestMm = rawNearest,
+            secondNearestMm = secondNearest,
+            spikeRejected = anySpikeRejected,
+            hasPerZoneStatus = frame.hasPerZoneStatus,
+            acquisitionFreshness = frame.acquisitionFreshness,
+            isDuplicateAcquisition = frame.isDuplicateAcquisition
+        ).also {
+            lastSummary = it
+        }
     }
 
     /**
      * Rejects isolated single-zone spikes (> 35% jump from the second closest reading) when
-     * at least 3 valid zones exist in the region.
+     * at least 3 valid zones exist in the region. Baseline preserved pending physical thin-pole study.
      */
     internal fun robustRegionMin(values: List<Int>): Int? {
         if (values.isEmpty()) return null
@@ -180,17 +241,13 @@ class TofProcessor(
         }
     }
 
-    /**
-     * Adaptive Exponential Moving Average:
-     * Uses higher gain on sudden close approaches and lower gain during small stationary fluctuations.
-     */
     internal fun adaptiveSmooth(previous: Float?, raw: Int?): Float? {
         if (raw == null) return previous
         if (previous == null) return raw.toFloat()
         val delta = previous - raw.toFloat()
         val absDelta = abs(delta)
         val dynamicAlpha = when {
-            delta > 120f -> maxAlpha // Fast approach: respond rapidly
+            delta > 120f -> maxAlpha
             absDelta > 200f -> (minAlpha + maxAlpha) * 0.6f
             absDelta < 35f -> minAlpha
             else -> {

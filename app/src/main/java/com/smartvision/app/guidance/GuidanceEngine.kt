@@ -16,9 +16,12 @@ import com.smartvision.app.core.permissions.PermissionHelper
 import com.smartvision.app.domain.models.AudioPriority
 import com.smartvision.app.domain.models.ConnectionState
 import com.smartvision.app.domain.models.ObstacleHazard
+import com.smartvision.app.domain.models.SessionState
 import com.smartvision.app.domain.models.VoiceIntent
 import com.smartvision.app.domain.models.VoiceIntentType
 import com.smartvision.app.domain.repositories.SettingsRepository
+import com.smartvision.app.hardwarelab.DecisionTraceBuffer
+import com.smartvision.app.hardwarelab.DecisionTraceEntry
 import com.smartvision.app.navigation.NavigationEngine
 import com.smartvision.app.services.WalkingAssistanceService
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -30,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -50,9 +54,15 @@ class GuidanceEngine @Inject constructor(
     private val bluetoothAudioManager: BluetoothAudioManager,
     private val textToSpeechManager: TextToSpeechManager,
     private val speechRecognitionManager: SpeechRecognitionManager,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val decisionTraceBuffer: DecisionTraceBuffer
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val hazardStateMachine = HazardStateMachine()
+    private val sessionGeneration = AtomicLong(0L)
+
+    private val _sessionState = MutableStateFlow(SessionState.STOPPED)
+    val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
 
     private val _isWalkingAssistanceActive = MutableStateFlow(false)
     val isWalkingAssistanceActive: StateFlow<Boolean> = _isWalkingAssistanceActive.asStateFlow()
@@ -133,18 +143,28 @@ class GuidanceEngine @Inject constructor(
             }
         }
 
+        val gen = sessionGeneration.incrementAndGet()
+        _sessionState.value = SessionState.STARTING
+        audioPriorityManager.setSessionGeneration(gen)
+        hazardStateMachine.reset()
+        sensorFusionEngine.currentSessionId = "sess_$gen"
         _isWalkingAssistanceActive.value = true
         startAssistanceService()
         sensorFusionEngine.start()
-        observeFusionAndConnectivity()
-        alertManager.emitAlert("assist_start", "Walking assistance started.", AudioPriority.P4_STATUS)
+        observeFusionAndConnectivity(gen)
+        _sessionState.value = if (sensorConnected || mode == OperatingHardwareMode.PHONE_CAMERA_ONLY) SessionState.ACTIVE else SessionState.DEGRADED
+        alertManager.emitAlert("assist_start", "Walking assistance started.", AudioPriority.P4_STATUS, sessionGeneration = gen)
     }
 
     fun stopWalkingAssistance(fromService: Boolean = false) {
-        if (!_isWalkingAssistanceActive.value) return
+        if (!_isWalkingAssistanceActive.value && _sessionState.value == SessionState.STOPPED) return
+        _sessionState.value = SessionState.STOPPING
+        val nextGen = sessionGeneration.incrementAndGet()
+        audioPriorityManager.setSessionGeneration(nextGen)
         _isWalkingAssistanceActive.value = false
         fusionObserverJob?.cancel()
         fusionObserverJob = null
+        hazardStateMachine.invalidateAll()
         sensorFusionEngine.stop()
         _latestHazard.value = null
         audioPriorityManager.clearAll()
@@ -154,7 +174,7 @@ class GuidanceEngine @Inject constructor(
         if (!fromService) {
             stopAssistanceService()
         }
-        alertManager.emitAlert("assist_stop", "Walking assistance stopped.", AudioPriority.P4_STATUS)
+        _sessionState.value = SessionState.STOPPED
     }
 
     fun toggleWalkingAssistance() {
@@ -261,7 +281,7 @@ class GuidanceEngine @Inject constructor(
         }
     }
 
-    private fun observeFusionAndConnectivity() {
+    private fun observeFusionAndConnectivity(sessionGen: Long) {
         fusionObserverJob?.cancel()
         previousSensorState = hardwareConnectionManager.sensorData.value.connectionState
         previousBtConnected = bluetoothAudioManager.status.value.bluetoothConnected
@@ -269,51 +289,98 @@ class GuidanceEngine @Inject constructor(
         fusionObserverJob = scope.launch {
             launch {
                 sensorFusionEngine.snapshot.collect { snap ->
-                    _latestHazard.value = snap.activeHazard
-                    snap.activeHazard?.let { hazard ->
-                        val emitted = alertManager.emitAlert(
-                            dedupKey = "hazard_${hazard.riskLevel.name}_${hazard.direction?.name ?: "NONE"}",
-                            message = hazard.spokenMessage,
-                            priority = hazard.priority
-                        )
-                        if (emitted) {
-                            val latency = (android.os.SystemClock.elapsedRealtime() - hazard.timestampElapsedMs)
-                                .coerceAtLeast(0L)
-                            _lastHazardToTtsDispatchMs.value = latency
+                    if (sessionGeneration.get() != sessionGen || !_isWalkingAssistanceActive.value) return@collect
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val tofFresh = snap.tofSummary?.isFresh == true
+                    val outcome = hazardStateMachine.evaluate(snap.activeHazard, now, tofFresh)
+                    _latestHazard.value = snap.activeHazard?.copy(hazardId = outcome?.hazardId)
+
+                    val hazard = snap.activeHazard
+                    if (outcome != null && hazard != null) {
+                        var emitted = false
+                        if (outcome.shouldSpeak) {
+                            emitted = alertManager.emitAlert(
+                                dedupKey = "hazard_${outcome.hazardId}_${hazard.riskLevel.name}",
+                                message = outcome.spokenMessage,
+                                priority = outcome.priority,
+                                sessionGeneration = sessionGen,
+                                hazardId = outcome.hazardId,
+                                validityCheck = {
+                                    _isWalkingAssistanceActive.value &&
+                                        sessionGeneration.get() == sessionGen &&
+                                        outcome.hazardId in hazardStateMachine.activeHazardIds()
+                                }
+                            )
+                            if (emitted) {
+                                val latency = (android.os.SystemClock.elapsedRealtime() - hazard.timestampElapsedMs)
+                                    .coerceAtLeast(0L)
+                                _lastHazardToTtsDispatchMs.value = latency
+                            }
                         }
+                        decisionTraceBuffer.record(
+                            DecisionTraceEntry(
+                                sessionId = "sess_$sessionGen",
+                                frameId = null,
+                                acquisitionId = snap.tofSummary?.timestampElapsedMs,
+                                trackId = hazard.trackId,
+                                hazardId = outcome.hazardId,
+                                utteranceId = if (emitted) "utt_${now}" else null,
+                                sourceType = if (hazard.distanceReliable) "fused" else "depth_or_cam",
+                                monotonicElapsedMs = now,
+                                sourceTimestampMs = hazard.timestampElapsedMs,
+                                confidence = hazard.rangeConfidence,
+                                validityProvenance = snap.tofSummary?.acquisitionFreshness?.name ?: "NO_TOF",
+                                associationReason = hazard.associationReason,
+                                riskBefore = outcome.lifecycle.name,
+                                riskAfter = hazard.riskLevel.name,
+                                suppressionReason = outcome.suppressionReason,
+                                queueAgeMs = (now - hazard.timestampElapsedMs).coerceAtLeast(0L),
+                                outputMessage = if (emitted) outcome.spokenMessage else null
+                            )
+                        )
                     }
                 }
             }
             launch {
                 hardwareConnectionManager.sensorData.collect { frame ->
+                    if (sessionGeneration.get() != sessionGen || !_isWalkingAssistanceActive.value) return@collect
                     val state = frame.connectionState
                     if (previousSensorState.isOperational &&
                         (state == ConnectionState.DISCONNECTED || state == ConnectionState.ERROR)
                     ) {
+                        hazardStateMachine.invalidateAll()
+                        _sessionState.value = SessionState.DEGRADED
                         alertManager.emitAlert(
                             dedupKey = "sensor_lost",
-                            message = "Glasses disconnected. Distance assistance unavailable.",
-                            priority = AudioPriority.P0_CRITICAL
+                            message = "Obstacle assistance unavailable.",
+                            priority = AudioPriority.P0_CRITICAL,
+                            sessionGeneration = sessionGen
                         )
                     } else if (previousSensorState != ConnectionState.STALE && state == ConnectionState.STALE) {
+                        hazardStateMachine.invalidateAll()
+                        _sessionState.value = SessionState.DEGRADED
                         alertManager.emitAlert(
                             dedupKey = "sensor_stale",
                             message = "Sensor telemetry stale.",
-                            priority = AudioPriority.P1_OBSTACLE_WARNING
+                            priority = AudioPriority.P1_OBSTACLE_WARNING,
+                            sessionGeneration = sessionGen
                         )
+                    } else if (!previousSensorState.isOperational && state == ConnectionState.LIVE) {
+                        _sessionState.value = SessionState.ACTIVE
                     }
                     previousSensorState = state
                 }
             }
             launch {
                 bluetoothAudioManager.status.collect { audio ->
+                    if (sessionGeneration.get() != sessionGen || !_isWalkingAssistanceActive.value) return@collect
                     if (previousBtConnected && !audio.bluetoothConnected) {
                         val msg = if (audio.hasOutputRoute) {
                             "Bluetooth earbuds disconnected. Using phone speaker."
                         } else {
                             "Audio output unavailable."
                         }
-                        alertManager.emitAlert("bt_lost", msg, AudioPriority.P0_CRITICAL)
+                        alertManager.emitAlert("bt_lost", msg, AudioPriority.P0_CRITICAL, sessionGeneration = sessionGen)
                     }
                     previousBtConnected = audio.bluetoothConnected
                 }

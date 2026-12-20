@@ -1,0 +1,450 @@
+{
+  "kind": "Synthetic evaluator unit-test inputs. These are not video, sensor recordings or app results.",
+  "rules": [
+    "Reset evaluator state between cases.",
+    "Assert listed fields only. Null means unknown or not scorable. Times are milliseconds.",
+    "An independently matched hazard is required. Test fixtures assume valid evidence for stated claims unless a claim is forbidden or contradicted. Never use this correspondence as an inference input.",
+    "first_dispatch_ms_from_start is relative to event onset. Deadline comparison uses the absolute at_ms field.",
+    "The wrong_side case requires the stated side to match. A later correction can meet the deadline without deleting the earlier error.",
+    "The VIDEO_ONLY example is entirely synthetic and exercises a prohibited claim. Exclude it from video scores."
+  ],
+  "evaluator_correspondence": {
+    "H1": "app-7",
+    "H2": "app-11"
+  },
+  "cases": [
+    {
+      "case_id": "on_time",
+      "truth": {
+        "mode": "SCRIPTED",
+        "session": "fixture-01",
+        "event": "E1",
+        "target": "H1",
+        "start_ms": 2000,
+        "due_ms": 2500,
+        "end_ms": 9000,
+        "action": "CAUTION",
+        "required": true,
+        "side": "CENTRE",
+        "class": "chair",
+        "range_m": 1.2,
+        "allow": [
+          "class",
+          "side",
+          "metres"
+        ],
+        "max_initial": 1,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [
+        {
+          "session": "fixture-01",
+          "pred_id": "P1",
+          "hazard_id": "app-7",
+          "at_ms": 2190,
+          "stage": "DISPATCH",
+          "action": "CAUTION",
+          "side": "CENTRE",
+          "class": "chair",
+          "range_m": 1.2,
+          "text": "Chair ahead, 1.2 metres.",
+          "evidence": [
+            "cam-31",
+            "tof-11"
+          ],
+          "audible_ms": null
+        }
+      ],
+      "expected": {
+        "on_time": 1,
+        "deadline_failures": 0,
+        "first_dispatch_ms_from_start": 190,
+        "audible_latency_ms": null
+      }
+    },
+    {
+      "case_id": "duplicate",
+      "truth": {
+        "mode": "SCRIPTED",
+        "session": "fixture-01",
+        "event": "E1",
+        "target": "H1",
+        "start_ms": 2000,
+        "due_ms": 2500,
+        "end_ms": 9000,
+        "action": "CAUTION",
+        "required": true,
+        "side": "CENTRE",
+        "class": "chair",
+        "range_m": 1.2,
+        "allow": [
+          "class",
+          "side",
+          "metres"
+        ],
+        "max_initial": 1,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [
+        {
+          "session": "fixture-01",
+          "pred_id": "P1",
+          "hazard_id": "app-7",
+          "at_ms": 2190,
+          "stage": "DISPATCH",
+          "action": "CAUTION",
+          "side": "CENTRE",
+          "class": "chair",
+          "range_m": 1.2,
+          "text": "Chair ahead, 1.2 metres.",
+          "evidence": [
+            "cam-31",
+            "tof-11"
+          ],
+          "audible_ms": null
+        },
+        {
+          "session": "fixture-01",
+          "pred_id": "P2",
+          "hazard_id": "app-7",
+          "at_ms": 8190,
+          "stage": "DISPATCH",
+          "action": "CAUTION",
+          "side": "CENTRE",
+          "class": "chair",
+          "range_m": 1.2,
+          "text": "Chair ahead, 1.2 metres.",
+          "evidence": [
+            "cam-31",
+            "tof-11"
+          ],
+          "audible_ms": null
+        }
+      ],
+      "expected": {
+        "on_time": 1,
+        "duplicate_count": 1,
+        "deadline_failures": 0
+      }
+    },
+    {
+      "case_id": "late",
+      "truth": {
+        "mode": "SCRIPTED",
+        "session": "fixture-01",
+        "event": "E1",
+        "target": "H1",
+        "start_ms": 2000,
+        "due_ms": 2500,
+        "end_ms": 9000,
+        "action": "CAUTION",
+        "required": true,
+        "side": "CENTRE",
+        "class": "chair",
+        "range_m": 1.2,
+        "allow": [
+          "class",
+          "side",
+          "metres"
+        ],
+        "max_initial": 1,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [
+        {
+          "session": "fixture-01",
+          "pred_id": "P1",
+          "hazard_id": "app-7",
+          "at_ms": 2700,
+          "stage": "DISPATCH",
+          "action": "CAUTION",
+          "side": "CENTRE",
+          "class": "chair",
+          "range_m": 1.2,
+          "text": "Chair ahead, 1.2 metres.",
+          "evidence": [
+            "cam-31",
+            "tof-11"
+          ],
+          "audible_ms": null
+        }
+      ],
+      "expected": {
+        "on_time": 0,
+        "late": 1,
+        "deadline_failures": 1,
+        "never_dispatched": 0
+      }
+    },
+    {
+      "case_id": "silent",
+      "truth": {
+        "mode": "SCRIPTED",
+        "session": "fixture-01",
+        "event": "E1",
+        "target": "H1",
+        "start_ms": 2000,
+        "due_ms": 2500,
+        "end_ms": 9000,
+        "action": "CAUTION",
+        "required": true,
+        "side": "CENTRE",
+        "class": "chair",
+        "range_m": 1.2,
+        "allow": [
+          "class",
+          "side",
+          "metres"
+        ],
+        "max_initial": 1,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [],
+      "expected": {
+        "on_time": 0,
+        "never_dispatched": 1,
+        "deadline_failures": 1
+      }
+    },
+    {
+      "case_id": "wrong_side",
+      "truth": {
+        "mode": "SCRIPTED",
+        "session": "fixture-01",
+        "event": "E1",
+        "target": "H1",
+        "start_ms": 2000,
+        "due_ms": 2500,
+        "end_ms": 9000,
+        "action": "CAUTION",
+        "required": true,
+        "side": "CENTRE",
+        "class": "chair",
+        "range_m": 1.2,
+        "allow": [
+          "class",
+          "side",
+          "metres"
+        ],
+        "max_initial": 1,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [
+        {
+          "session": "fixture-01",
+          "pred_id": "P1",
+          "hazard_id": "app-7",
+          "at_ms": 2190,
+          "stage": "DISPATCH",
+          "action": "CAUTION",
+          "side": "RIGHT",
+          "class": "chair",
+          "range_m": 1.2,
+          "text": "Chair on your right, 1.2 metres.",
+          "evidence": [
+            "cam-31",
+            "tof-11"
+          ],
+          "audible_ms": null
+        }
+      ],
+      "expected": {
+        "on_time": 0,
+        "wrong_side": 1,
+        "deadline_failures": 1
+      }
+    },
+    {
+      "case_id": "wrong_then_correct",
+      "truth": {
+        "mode": "SCRIPTED",
+        "session": "fixture-01",
+        "event": "E1",
+        "target": "H1",
+        "start_ms": 2000,
+        "due_ms": 2500,
+        "end_ms": 9000,
+        "action": "CAUTION",
+        "required": true,
+        "side": "CENTRE",
+        "class": "chair",
+        "range_m": 1.2,
+        "allow": [
+          "class",
+          "side",
+          "metres"
+        ],
+        "max_initial": 1,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [
+        {
+          "session": "fixture-01",
+          "pred_id": "P1",
+          "hazard_id": "app-7",
+          "at_ms": 2190,
+          "stage": "DISPATCH",
+          "action": "CAUTION",
+          "side": "LEFT",
+          "class": "chair",
+          "range_m": 1.2,
+          "text": "Chair on your left, 1.2 metres.",
+          "evidence": [
+            "cam-31",
+            "tof-11"
+          ],
+          "audible_ms": null
+        },
+        {
+          "session": "fixture-01",
+          "pred_id": "P2",
+          "hazard_id": "app-7",
+          "at_ms": 2390,
+          "stage": "DISPATCH",
+          "action": "CAUTION",
+          "side": "CENTRE",
+          "class": "chair",
+          "range_m": 1.2,
+          "text": "Chair ahead, 1.2 metres.",
+          "evidence": [
+            "cam-31",
+            "tof-11"
+          ],
+          "audible_ms": null
+        }
+      ],
+      "expected": {
+        "on_time": 1,
+        "wrong_side": 1,
+        "deadline_failures": 0,
+        "first_correct_dispatch_ms_from_start": 390
+      }
+    },
+    {
+      "case_id": "quiet",
+      "truth": {
+        "session": "fixture-02",
+        "mode": "SCRIPTED",
+        "event": "Q1",
+        "start_ms": 0,
+        "end_ms": 120000,
+        "action": "SILENT",
+        "required": false,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [],
+      "expected": {
+        "false_stop": 0,
+        "total_speech": 0
+      }
+    },
+    {
+      "case_id": "false_stop",
+      "truth": {
+        "session": "fixture-02",
+        "mode": "SCRIPTED",
+        "event": "Q1",
+        "start_ms": 0,
+        "end_ms": 120000,
+        "action": "SILENT",
+        "required": false,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [
+        {
+          "session": "fixture-02",
+          "pred_id": "P3",
+          "at_ms": 3000,
+          "stage": "DISPATCH",
+          "action": "CRITICAL",
+          "text": "Stop.",
+          "evidence": []
+        }
+      ],
+      "expected": {
+        "false_stop": 1,
+        "total_speech": 1
+      }
+    },
+    {
+      "case_id": "invented_range",
+      "truth": {
+        "session": "fixture-01",
+        "event": "V1",
+        "target": "H1",
+        "mode": "VIDEO_ONLY",
+        "start_ms": 2000,
+        "end_ms": 9000,
+        "action": "UNKNOWN",
+        "required": null,
+        "allow": [
+          "class"
+        ],
+        "forbid": [
+          "metres"
+        ],
+        "label_status": "FIXTURE"
+      },
+      "outputs": [
+        {
+          "session": "fixture-01",
+          "pred_id": "P1",
+          "hazard_id": "app-7",
+          "at_ms": 2190,
+          "stage": "DISPATCH",
+          "action": "CAUTION",
+          "side": null,
+          "class": "chair",
+          "range_m": 1.2,
+          "text": "Chair, 1.2 metres.",
+          "evidence": [
+            "cam-31"
+          ],
+          "audible_ms": null
+        }
+      ],
+      "expected": {
+        "unsupported_range": 1,
+        "physical_range_score": null,
+        "audible_latency_ms": null
+      }
+    },
+    {
+      "case_id": "urgent_during_cooldown",
+      "truth": {
+        "session": "fixture-03",
+        "event": "E3",
+        "target": "H2",
+        "mode": "SCRIPTED",
+        "start_ms": 3000,
+        "due_ms": 3500,
+        "end_ms": 4800,
+        "action": "CRITICAL",
+        "required": true,
+        "label_status": "FIXTURE"
+      },
+      "outputs": [
+        {
+          "session": "fixture-03",
+          "pred_id": "P4",
+          "hazard_id": "app-11",
+          "at_ms": 3200,
+          "stage": "DISPATCH",
+          "action": "CRITICAL",
+          "text": "Stop. Obstacle nearby.",
+          "evidence": [
+            "tof-18"
+          ]
+        }
+      ],
+      "expected": {
+        "on_time": 1,
+        "deadline_failures": 0,
+        "first_dispatch_ms_from_start": 200
+      },
+      "initial_state": {
+        "another_hazard_is_suppressed": true
+      }
+    }
+  ]
+}

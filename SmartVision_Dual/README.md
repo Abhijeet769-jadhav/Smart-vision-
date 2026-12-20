@@ -1,0 +1,7 @@
+# SmartVision Dual
+
+Extract under SmartVision beside SmartVision_AutoTune and SmartVision_DayPilot. Close any active DayPilot edits. Run RUN_DUAL.bat with Python 3.12, internet for dependencies, model weights and the text encoder, and several GB free. If using a coding agent set SV_BATCH_NO_PAUSE=1. Check the printed run folder for RESULTS.md, preview and frames. The archived file in local/archive can be restored by moving it back to the old candidate/weights/best.pt path in run 261220_200303_db8e9. Only that checksum-matched best.pt is moved. Historical last.pt and reports remain. Do not rerun AutoTune training.
+
+The desktop experiment reads the original 80-class PyTorch detector from SmartVision_AutoTune/local/yolo26n.pt. Confirm its SHA against the old environment.json before comparing runs. It uses YOLOE nano with fixed prompts and remaps IDs into COCO + stairs, door and pole. Table and desk map to dining table. Confidence cutoffs 0.25 and 0.35 and duplicate IoUs 0.40 same class or 0.75 cross-class are experimental. Same-location real objects can be suppressed. No automated deployment. Never feed these proposals directly to speech.
+
+Agent handoff: Run the batch, resolve local dependency issues in this folder, verify status, compare the 162 saved references with the 83 baseline matches previously reported and explain drift. Check duplicate detections and misses. Keep sealed clips closed. Report missing evidence. Preserve all Android assets. No retraining.

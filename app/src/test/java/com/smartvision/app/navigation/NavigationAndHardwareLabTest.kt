@@ -135,25 +135,107 @@ class NavigationAndHardwareLabTest {
     fun exportsDiagnosticReportsWithoutSensitiveLocationByDefault() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val exporter = DiagnosticReportExporter(ctx)
+        val diag = com.smartvision.app.hardwarelab.EngineeringDiagnosticsSnapshot(
+            capturedAtElapsedMs = 5_000L,
+            selectedNetworkInfo = "TRANSPORT_WIFI(handle=123)",
+            sensorHttpLatencyMs = 42L,
+            sensorFreshnessMs = 110L,
+            consecutiveSensorErrors = 0,
+            totalWifiRecoveries = 1,
+            identicalSensorPayloadCount = 4,
+            cameraFrameAgeMs = 85L,
+            cameraDecodeLatencyMs = 18L,
+            cameraRetryCount = 0,
+            inferenceLatencyMs = 92L,
+            aiFps = 6.5f,
+            activeResolution = 320,
+            accelerationBackend = "LiteRT CPU (4 threads)",
+            modelInputDataType = "FLOAT32",
+            modelOutputDataType = "FLOAT32",
+            hazardRiskLevel = "WARNING",
+            hazardDirection = "CENTRE",
+            hazardObjectLabel = "person",
+            hazardDistanceMm = 900,
+            hazardDistanceReliable = true,
+            hazardSpokenMessage = "Caution. Person 0.9 metres directly ahead.",
+            lastHazardToTtsDispatchMs = 14L,
+            rawTofDistancesMm = IntArray(64) { if (it == 27) 900 else 2100 },
+            rawTofValidity = IntArray(64) { 5 },
+            rawTofReceivedElapsedMs = 4_890L
+        )
         val report = HardwareSelfTestReport(
             generatedAtIso = "2026-12-13T10:00:00Z",
             testModeLabel = "ESP32 Wi-Fi (192.168.55.21)",
             results = listOf(
-                ComponentTestResult("VL53L5CX ToF", ComponentTestStatus.WORKING, details = "Nearest=780 mm")
+                ComponentTestResult("VL53L5CX ToF", ComponentTestStatus.WORKING, details = "Nearest=900 mm")
             ),
             packetRateHz = 10.0f,
             cameraFps = 8.0f,
             cameraResolution = "320x240",
-            knownLimitations = listOf("Physical hardware bench check pending")
+            knownLimitations = listOf("Physical hardware bench check pending"),
+            engineeringDiagnostics = diag
         )
         val txt = exporter.formatReport(report, ReportExportFormat.TXT)
         val csv = exporter.formatReport(report, ReportExportFormat.CSV)
         val json = exporter.formatReport(report, ReportExportFormat.JSON)
 
-        assertTrue(txt.contains("VL53L5CX ToF: Working"))
-        assertTrue(csv.contains("VL53L5CX ToF"))
-        assertTrue(json.contains("\"camera_resolution\": \"320x240\""))
+        assertTrue(txt.contains("ENGINEERING DIAGNOSTICS"))
+        assertTrue(txt.contains("UNKNOWN (Android elapsedRealtime receive/SOI time only)"))
+        assertTrue(txt.contains("TRANSPORT_WIFI(handle=123)"))
+        assertTrue(txt.contains("Hazard-to-TTS Dispatch Latency: 14 ms"))
+        assertTrue(txt.contains("Raw ToF Distances (mm):"))
+        assertTrue(txt.contains("Raw ToF Validity Flags:"))
+        assertTrue(csv.contains("Engineering Diagnostics"))
+        assertTrue(csv.contains("rawTof=["))
+        assertTrue(json.contains("\"engineering_diagnostics\""))
+        assertTrue(json.contains("\"sensor_http_latency_ms\": 42"))
+        assertTrue(json.contains("\"camera_decode_latency_ms\": 18"))
+        assertTrue(json.contains("\"hazard_to_tts_dispatch_ms\": 14"))
+        assertTrue(json.contains("\"raw_tof_distances_mm\""))
+        assertTrue(json.contains("\"raw_tof_validity\""))
         assertFalse(json.contains("latitude"))
+    }
+
+    @Test
+    fun guidanceEngineStopFromServiceIsIdempotentAndClearsState() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val settings = SettingsRepositoryImpl(ctx)
+        val wifiCam = com.smartvision.app.connectivity.WifiCameraManager(ctx)
+        val wifiSensor = WifiSensorProvider(ctx)
+        val phoneCam = com.smartvision.app.connectivity.PhoneCameraProvider(ctx)
+        val unavailable = com.smartvision.app.connectivity.UnavailableSensorProvider()
+        val connMgr = com.smartvision.app.connectivity.HardwareConnectionManager(
+            wifiCam, wifiSensor, phoneCam, unavailable, settings
+        )
+        val perfMgr = PerformanceProfileManager(ctx, settings)
+        val detector = com.smartvision.app.ai.ObjectDetector(ctx)
+        val modelMgr = com.smartvision.app.ai.ModelManager(ctx, detector, perfMgr)
+        val analyzer = com.smartvision.app.ai.ObstacleAnalyzer()
+        val traceBuf = com.smartvision.app.hardwarelab.DecisionTraceBuffer()
+        val fusion = com.smartvision.app.ai.SensorFusionEngine(connMgr, modelMgr, analyzer, settings, perfMgr, traceBuf)
+        val btAudio = com.smartvision.app.audio.BluetoothAudioManager(ctx)
+        val tts = com.smartvision.app.audio.TextToSpeechManager(ctx, btAudio)
+        val speech = com.smartvision.app.audio.SpeechRecognitionManager(ctx, btAudio, tts)
+        val priorityMgr = com.smartvision.app.audio.AudioPriorityManager(tts)
+        val alertMgr = com.smartvision.app.guidance.AlertManager(priorityMgr)
+        val locMgr = LocationManager(ctx)
+        val launcher = GoogleMapsNavigationLauncher(ctx)
+        val navEngine = NavigationEngine(ctx, locMgr, launcher, alertMgr)
+        val engine = com.smartvision.app.guidance.GuidanceEngine(
+            ctx, connMgr, fusion, navEngine,
+            com.smartvision.app.guidance.VoiceIntentParser(),
+            alertMgr, priorityMgr, btAudio, tts, speech, settings, traceBuf
+        )
+
+        // Calling stopWalkingAssistance(fromService = true) when idle must be safe & leave inactive
+        engine.stopWalkingAssistance(fromService = true)
+        assertFalse(engine.isWalkingAssistanceActive.value)
+        org.junit.Assert.assertNull(engine.latestHazard.value)
+
+        // Starting in PHONE_CAMERA_ONLY without permission or glasses fails honestly and stays inactive
+        engine.startWalkingAssistance()
+        assertFalse(engine.isWalkingAssistanceActive.value)
+        tts.shutdown()
     }
 
     @Test

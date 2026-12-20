@@ -71,6 +71,12 @@ class SmartVisionViewModel @Inject constructor(
     val selfTestReport = hardwareTestManager.selfTestRunner.latestReport
     val lastSingleTestResult = hardwareTestManager.lastSingleTestResult
     val lastTestDetections = hardwareTestManager.lastTestDetections
+    val engineeringDiagnostics = hardwareTestManager.engineeringDiagnostics
+    val decisionTraceEntries = hardwareTestManager.decisionTraceBuffer.recentEntries
+    val shadowFusionEnabled = hardwareTestManager.shadowFusionEnabled
+    val recordingSessionPath = hardwareTestManager.recordingSessionPath
+    val lastCalibrationMessage = hardwareTestManager.lastCalibrationMessage
+    val sessionState = guidanceEngine.sessionState
     val lastExportPath = hardwareTestManager.lastExportPath
 
     fun refreshPermissions() {
@@ -123,6 +129,38 @@ class SmartVisionViewModel @Inject constructor(
     fun runAudioTest() { hardwareTestManager.runAudioTest() }
     fun runMicrophoneCheck() { hardwareTestManager.runMicrophoneCheck() }
     fun runAllHardwareTests() = viewModelScope.launch { hardwareTestManager.runAllTests() }
+    fun refreshEngineeringDiagnostics() {
+        hardwareTestManager.captureEngineeringDiagnostics()
+        hardwareTestManager.recordCurrentSnapshotIfActive()
+    }
+    fun setShadowFusionEnabled(enabled: Boolean) = hardwareTestManager.setShadowFusionEnabled(enabled)
+    fun captureImuBias() { hardwareTestManager.captureImuBias() }
+    fun zeroImuReference() { hardwareTestManager.zeroImuReference() }
+    fun resetImuCalibration() { hardwareTestManager.resetImuCalibration() }
+    fun startOptInRecording() { hardwareTestManager.startOptInRecording() }
+    fun stopOptInRecording() { hardwareTestManager.stopOptInRecording() }
+    fun deleteLastRecordedSession() { hardwareTestManager.deleteLastRecordedSession() }
+    fun toggleTofFlipHorizontal() {
+        viewModelScope.launch {
+            val cur = settings.value.calibration
+            settingsRepository.setCalibration(
+                cur.copy(zoneMapping = cur.zoneMapping.copy(flipHorizontal = !cur.zoneMapping.flipHorizontal))
+            )
+        }
+    }
+    fun toggleTofFlipVertical() {
+        viewModelScope.launch {
+            val cur = settings.value.calibration
+            settingsRepository.setCalibration(
+                cur.copy(zoneMapping = cur.zoneMapping.copy(flipVertical = !cur.zoneMapping.flipVertical))
+            )
+        }
+    }
+    fun rollbackCalibration() {
+        viewModelScope.launch {
+            settingsRepository.setCalibration(com.smartvision.app.core.config.CameraToTofCalibration())
+        }
+    }
     fun exportDiagnosticReport(format: ReportExportFormat) =
         viewModelScope.launch { hardwareTestManager.exportReport(format) }
 }

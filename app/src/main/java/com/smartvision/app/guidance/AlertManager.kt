@@ -20,7 +20,10 @@ class AlertManager @Inject constructor(
         dedupKey: String,
         message: String,
         priority: AudioPriority,
-        expiresAfterMs: Long = defaultExpiryFor(priority)
+        expiresAfterMs: Long = defaultExpiryFor(priority),
+        sessionGeneration: Long = 0L,
+        hazardId: String? = null,
+        validityCheck: (() -> Boolean)? = null
     ): Boolean {
         if (message.isBlank()) return false
         val event = GuidanceEvent(
@@ -30,7 +33,10 @@ class AlertManager @Inject constructor(
             priority = priority,
             createdAtElapsedMs = SystemClock.elapsedRealtime(),
             expiresAfterMs = expiresAfterMs,
-            interruptLowerPriority = priority.level <= AudioPriority.P1_OBSTACLE_WARNING.level
+            interruptLowerPriority = priority.level <= AudioPriority.P1_OBSTACLE_WARNING.level,
+            sessionGeneration = sessionGeneration,
+            hazardId = hazardId,
+            validityCheck = validityCheck
         )
         return audioPriorityManager.submit(event)
     }

@@ -74,9 +74,11 @@ class SelfTestRunner @Inject constructor(
             cameraResolution = if (camMetrics.width > 0) "${camMetrics.width}x${camMetrics.height}" else "Unavailable",
             knownLimitations = listOf(
                 "Physical verification requires live XIAO ESP32-S3 Sense connected on local Wi-Fi.",
+                "ESP32 hardware capture timestamps are UNKNOWN; timing uses Android elapsedRealtime receive/SOI time.",
                 "Current firmware does not expose battery voltage or hardware ready flags.",
-                "Object detection requires an active camera frame."
-            )
+                "Synchronized recording and offline replay are deferred."
+            ),
+            engineeringDiagnostics = hardwareConnectionManager.captureEngineeringDiagnostics()
         )
         _latestReport.value = report
         _isRunning.value = false

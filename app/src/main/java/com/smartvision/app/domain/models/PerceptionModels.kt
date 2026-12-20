@@ -48,6 +48,9 @@ data class DetectionResult(
     val boxExpansionRatePerSec: Float = 0f,
     val associatedDistanceMm: Int? = null,
     val distanceCertain: Boolean = false,
+    val associatedZones: List<Int> = emptyList(),
+    val rangeConfidence: Float = 0f,
+    val rangeQualityLabel: String = "Unknown",
     val closingSpeedMps: Float? = null,
     val timeToCollisionSec: Float? = null,
     val timestampElapsedMs: Long = 0L
@@ -64,11 +67,19 @@ data class ObstacleHazard(
     val spokenMessage: String,
     val priority: AudioPriority,
     val sourceProvenance: DataProvenance,
-    val timestampElapsedMs: Long
+    val timestampElapsedMs: Long,
+    val hazardId: String? = null,
+    val trackId: Int? = null,
+    val associationReason: String = "",
+    val suppressedCandidates: List<String> = emptyList(),
+    val isCorridorRelevant: Boolean = true,
+    val rangeConfidence: Float = 0f
 )
 
 data class SensorFusionSnapshot(
     val detections: List<DetectionResult> = emptyList(),
+    val shadowDetections: List<DetectionResult> = emptyList(),
+    val shadowComparisonNote: String? = null,
     val activeTrackCount: Int = 0,
     val activeResolution: Int = 416,
     val accelerationBackend: String = "CPU",

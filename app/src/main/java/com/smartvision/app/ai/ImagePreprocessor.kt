@@ -29,7 +29,11 @@ class ImagePreprocessor {
     private var inputBuffer: ByteBuffer? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
-    fun preprocess(source: Bitmap, inputSize: Int): Pair<ByteBuffer, LetterboxTransform> {
+    fun preprocess(
+        source: Bitmap,
+        inputSize: Int,
+        brightnessGain: Float = 1.0f
+    ): Pair<ByteBuffer, LetterboxTransform> {
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
         val scale = min(inputSize.toFloat() / srcW, inputSize.toFloat() / srcH)
@@ -67,9 +71,9 @@ class ImagePreprocessor {
         buf.rewind()
 
         for (pixel in pixelBuffer) {
-            val r = ((pixel ushr 16) and 0xFF) / 255.0f
-            val g = ((pixel ushr 8) and 0xFF) / 255.0f
-            val b = (pixel and 0xFF) / 255.0f
+            val r = ((((pixel ushr 16) and 0xFF) / 255.0f) * brightnessGain).coerceIn(0f, 1f)
+            val g = ((((pixel ushr 8) and 0xFF) / 255.0f) * brightnessGain).coerceIn(0f, 1f)
+            val b = (((pixel and 0xFF) / 255.0f) * brightnessGain).coerceIn(0f, 1f)
             buf.putFloat(r)
             buf.putFloat(g)
             buf.putFloat(b)

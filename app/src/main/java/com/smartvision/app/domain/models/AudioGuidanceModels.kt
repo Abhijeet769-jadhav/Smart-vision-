@@ -16,6 +16,14 @@ enum class AudioPriority(val level: Int) {
     P4_STATUS(4)
 }
 
+enum class SessionState(val label: String) {
+    STOPPED("Stopped"),
+    STARTING("Starting"),
+    ACTIVE("Active"),
+    DEGRADED("Degraded"),
+    STOPPING("Stopping")
+}
+
 data class GuidanceEvent(
     val id: String,
     val dedupKey: String,
@@ -23,7 +31,11 @@ data class GuidanceEvent(
     val priority: AudioPriority,
     val createdAtElapsedMs: Long,
     val expiresAfterMs: Long = 4_000L,
-    val interruptLowerPriority: Boolean = priority.level <= AudioPriority.P1_OBSTACLE_WARNING.level
+    val interruptLowerPriority: Boolean = priority.level <= AudioPriority.P1_OBSTACLE_WARNING.level,
+    val sessionGeneration: Long = 0L,
+    val hazardId: String? = null,
+    val isCriticalPersistent: Boolean = false,
+    val validityCheck: (() -> Boolean)? = null
 )
 
 enum class VoiceIntentType {

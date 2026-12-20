@@ -13,15 +13,19 @@ import com.smartvision.app.domain.models.DetectionResult
 import com.smartvision.app.domain.models.SensorFusionSnapshot
 import com.smartvision.app.domain.models.TofRegionSummary
 import com.smartvision.app.domain.repositories.SettingsRepository
+import com.smartvision.app.hardwarelab.DecisionTraceBuffer
+import com.smartvision.app.hardwarelab.DecisionTraceEntry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import javax.inject.Inject
@@ -37,7 +41,8 @@ class SensorFusionEngine @Inject constructor(
     private val modelManager: ModelManager,
     private val obstacleAnalyzer: ObstacleAnalyzer,
     private val settingsRepository: SettingsRepository,
-    private val performanceProfileManager: PerformanceProfileManager
+    private val performanceProfileManager: PerformanceProfileManager,
+    private val decisionTraceBuffer: DecisionTraceBuffer
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val aiDispatcher = Executors.newSingleThreadExecutor { runnable ->
@@ -60,6 +65,12 @@ class SensorFusionEngine @Inject constructor(
 
     private var sensorJob: Job? = null
     private var cameraJob: Job? = null
+    private var watchdogJob: Job? = null
+    private var latestTofFrame: com.smartvision.app.domain.models.TofFrame? = null
+    @Volatile
+    var shadowFusionEnabled: Boolean = false
+    @Volatile
+    var currentSessionId: String = "idle"
 
     init {
         scope.launch {
@@ -80,7 +91,10 @@ class SensorFusionEngine @Inject constructor(
         sensorJob = scope.launch {
             hardwareConnectionManager.sensorData.collect { sensorFrame ->
                 val now = SystemClock.elapsedRealtime()
-                val summary = sensorFrame.tof?.let {
+                val phoneOnly = hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY
+                val rawTof = if (phoneOnly) null else sensorFrame.tof
+                latestTofFrame = rawTof
+                val summary = rawTof?.let {
                     tofProcessor.summarize(
                         frame = it,
                         mapping = latestSettings.calibration.zoneMapping,
@@ -92,7 +106,7 @@ class SensorFusionEngine @Inject constructor(
                 val (_, hazard) = obstacleAnalyzer.associateAndAnalyze(
                     detections = latestDetections,
                     tofSummary = summary,
-                    imuSample = sensorFrame.imu,
+                    imuSample = if (phoneOnly) null else sensorFrame.imu,
                     thresholdsCm = latestSettings.distanceThresholdsCm,
                     cameraProvenance = hardwareConnectionManager.cameraMetrics.value.provenance,
                     verbosity = latestSettings.warningVerbosity,
@@ -104,7 +118,7 @@ class SensorFusionEngine @Inject constructor(
                 val diag = modelManager.diagnostics.value
                 _snapshot.value = _snapshot.value.copy(
                     tofSummary = summary,
-                    imuSample = sensorFrame.imu,
+                    imuSample = if (phoneOnly) null else sensorFrame.imu,
                     activeHazard = hazard,
                     activeTrackCount = byteTracker.activeTrackCount(),
                     activeResolution = diag.activeInputSize,
@@ -114,6 +128,24 @@ class SensorFusionEngine @Inject constructor(
                     aiFps = diag.aiFps,
                     degradedReasons = computeDegradedReasons(summary, diag.status)
                 )
+            }
+        }
+
+        // Expire stale ToF state even when the stream stops completely
+        watchdogJob = scope.launch {
+            while (isActive) {
+                delay(500L)
+                val now = SystemClock.elapsedRealtime()
+                val expired = tofProcessor.expireIfStale(now)
+                if (expired != null && !expired.isFresh && latestTofSummary?.isFresh == true) {
+                    latestTofSummary = expired
+                    latestTofFrame = null
+                    _snapshot.value = _snapshot.value.copy(
+                        tofSummary = expired,
+                        activeHazard = null,
+                        degradedReasons = computeDegradedReasons(expired, modelManager.diagnostics.value.status)
+                    )
+                }
             }
         }
 
@@ -155,8 +187,8 @@ class SensorFusionEngine @Inject constructor(
                 val now = SystemClock.elapsedRealtime()
                 val (associated, hazard) = obstacleAnalyzer.associateAndAnalyze(
                     detections = trackedDetections,
-                    tofSummary = latestTofSummary,
-                    imuSample = hardwareConnectionManager.sensorData.value.imu,
+                    tofSummary = if (hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY) null else latestTofSummary,
+                    imuSample = if (hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY) null else hardwareConnectionManager.sensorData.value.imu,
                     thresholdsCm = latestSettings.distanceThresholdsCm,
                     cameraProvenance = frame.provenance,
                     verbosity = latestSettings.warningVerbosity,
@@ -166,14 +198,51 @@ class SensorFusionEngine @Inject constructor(
                 )
                 latestDetections = associated
 
+                val (shadowDets, shadowNote) = if (shadowFusionEnabled && hardwareConnectionManager.currentMode.value == OperatingHardwareMode.REAL_HARDWARE_WIFI) {
+                    obstacleAnalyzer.evaluateCalibratedShadow(
+                        detections = trackedDetections,
+                        tofFrame = latestTofFrame,
+                        calibration = latestSettings.calibration,
+                        frameTimestampElapsedMs = frame.timestampElapsedMs
+                    )
+                } else {
+                    emptyList<DetectionResult>() to null
+                }
+
+                if (shadowNote != null) {
+                    decisionTraceBuffer.record(
+                        DecisionTraceEntry(
+                            sessionId = currentSessionId,
+                            frameId = frame.sequence,
+                            acquisitionId = latestTofFrame?.sequence,
+                            trackId = hazard?.trackId,
+                            hazardId = hazard?.hazardId,
+                            utteranceId = null,
+                            sourceType = "shadow_fusion",
+                            monotonicElapsedMs = now,
+                            sourceTimestampMs = frame.timestampElapsedMs,
+                            confidence = hazard?.rangeConfidence,
+                            validityProvenance = latestTofFrame?.acquisitionFreshness?.name ?: "NO_TOF",
+                            associationReason = shadowNote,
+                            riskBefore = "NONE",
+                            riskAfter = hazard?.riskLevel?.name ?: "NONE",
+                            suppressionReason = null,
+                            queueAgeMs = null,
+                            outputMessage = null
+                        )
+                    )
+                }
+
                 val diag = modelManager.diagnostics.value
                 _snapshot.value = SensorFusionSnapshot(
                     detections = associated,
+                    shadowDetections = shadowDets,
+                    shadowComparisonNote = shadowNote,
                     activeTrackCount = byteTracker.activeTrackCount(),
                     activeResolution = diag.activeInputSize,
                     accelerationBackend = diag.accelerationMode,
-                    tofSummary = latestTofSummary,
-                    imuSample = hardwareConnectionManager.sensorData.value.imu,
+                    tofSummary = if (hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY) null else latestTofSummary,
+                    imuSample = if (hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY) null else hardwareConnectionManager.sensorData.value.imu,
                     activeHazard = hazard,
                     inferenceLatencyMs = diag.lastInferenceMs,
                     aiFps = diag.aiFps,
@@ -188,10 +257,15 @@ class SensorFusionEngine @Inject constructor(
         _isRunning.value = false
         sensorJob?.cancel()
         cameraJob?.cancel()
+        watchdogJob?.cancel()
         sensorJob = null
         cameraJob = null
+        watchdogJob = null
         latestDetections = emptyList()
+        latestTofFrame = null
+        latestTofSummary = null
         byteTracker.reset()
+        tofProcessor.reset()
         scope.launch(aiDispatcher) {
             modelManager.release()
             _snapshot.value = SensorFusionSnapshot(aiModelStatus = modelManager.diagnostics.value.status)

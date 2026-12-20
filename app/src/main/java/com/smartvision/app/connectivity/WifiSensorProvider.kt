@@ -98,6 +98,19 @@ class WifiSensorProvider @Inject constructor(
     @Volatile
     var identicalPayloadCount: Int = 0
         private set
+    @Volatile
+    var lastConfirmedAcquisitionElapsedMs: Long = 0L
+        private set
+    @Volatile
+    var rebootCount: Int = 0
+        private set
+    @Volatile
+    var sequenceGapCount: Int = 0
+        private set
+    @Volatile
+    var lastAcquisitionFreshness: com.smartvision.app.domain.models.AcquisitionFreshness =
+        com.smartvision.app.domain.models.AcquisitionFreshness.UNKNOWN_NO_METADATA
+        private set
 
     @Volatile
     private var cachedClient: OkHttpClient? = null
@@ -146,15 +159,27 @@ class WifiSensorProvider @Inject constructor(
         imuFilter.beta = beta.coerceIn(0.01f, 0.5f)
     }
 
+    fun setImuAxisRemap(remap: com.smartvision.app.core.config.ImuAxisRemap) {
+        imuFilter.axisRemap = remap
+    }
+
     fun zeroImuReference() {
         imuFilter.zeroReference()
+    }
+
+    fun resetImuCalibration() {
+        imuFilter.resetCalibration()
     }
 
     fun calibrateGyroBias(): Boolean {
         val samples = synchronized(recentImuSamples) { recentImuSamples.toList() }
         if (samples.isEmpty()) return false
-        imuFilter.calibrateGyroBias(samples)
-        return true
+        return imuFilter.captureStationaryBias(samples).accepted
+    }
+
+    fun captureImuStationaryBiasWithDetails(): BiasCalibrationResult {
+        val samples = synchronized(recentImuSamples) { recentImuSamples.toList() }
+        return imuFilter.captureStationaryBias(samples)
     }
 
     @Synchronized
@@ -356,16 +381,41 @@ class WifiSensorProvider @Inject constructor(
             identicalPayloadCount = 0
         }
 
-        // SV-03 fix: only declare telemetry STALE from repetition when the firmware explicitly
-        // provides a sequence or timestamp_ms that stops advancing. Without those fields,
-        // valid stationary readings are identical JSON and must stay LIVE.
         val hasFirmwareSeq = root.has("sequence")
         val hasFirmwareTs = root.has("timestamp_ms")
+        var rebootDetected = false
+        var duplicateAcquisition = false
+
         val stagnantReading = if (hasFirmwareSeq || hasFirmwareTs) {
-            val seqUnchanged = !hasFirmwareSeq || seq == previousFirmwareSeq
-            val tsUnchanged = !hasFirmwareTs || ts == previousFirmwareTs
-            if (previousFirmwareSeq != null || previousFirmwareTs != null) {
-                if (seqUnchanged && tsUnchanged) stagnantCount++ else stagnantCount = 0
+            val prevSeq = previousFirmwareSeq
+            val prevTs = previousFirmwareTs
+            if (prevSeq != null && hasFirmwareSeq && seq < prevSeq) {
+                // ESP32 reboot or counter wraparound
+                rebootDetected = true
+                rebootCount++
+                stagnantCount = 0
+                imuFilter.reset()
+            } else if (prevTs != null && hasFirmwareTs && ts + 1_000L < prevTs) {
+                rebootDetected = true
+                rebootCount++
+                stagnantCount = 0
+                imuFilter.reset()
+            } else if (prevSeq != null && hasFirmwareSeq && seq > prevSeq + 1L) {
+                sequenceGapCount += (seq - prevSeq - 1L).toInt().coerceAtLeast(1)
+            }
+
+            val seqUnchanged = !hasFirmwareSeq || (prevSeq != null && seq == prevSeq)
+            val tsUnchanged = !hasFirmwareTs || (prevTs != null && ts == prevTs)
+            if (!rebootDetected && (prevSeq != null || prevTs != null)) {
+                if (seqUnchanged && tsUnchanged) {
+                    stagnantCount++
+                    duplicateAcquisition = true
+                } else {
+                    stagnantCount = 0
+                    lastConfirmedAcquisitionElapsedMs = nowElapsedMs
+                }
+            } else {
+                lastConfirmedAcquisitionElapsedMs = nowElapsedMs
             }
             previousFirmwareSeq = if (hasFirmwareSeq) seq else null
             previousFirmwareTs = if (hasFirmwareTs) ts else null
@@ -374,6 +424,14 @@ class WifiSensorProvider @Inject constructor(
             stagnantCount = 0
             false
         }
+
+        val acqFreshness = when {
+            stagnantReading -> com.smartvision.app.domain.models.AcquisitionFreshness.STALE
+            duplicateAcquisition -> com.smartvision.app.domain.models.AcquisitionFreshness.DUPLICATE
+            hasFirmwareSeq || hasFirmwareTs -> com.smartvision.app.domain.models.AcquisitionFreshness.CONFIRMED_FRESH
+            else -> com.smartvision.app.domain.models.AcquisitionFreshness.UNKNOWN_NO_METADATA
+        }
+        lastAcquisitionFreshness = acqFreshness
 
         // Primary firmware JSON: { distance: [64], ax, ay, az, gx, gy, gz }
         val distArray: JSONArray? = when {
@@ -391,25 +449,30 @@ class WifiSensorProvider @Inject constructor(
             stagnant = stagnantReading,
             seq = seq,
             ts = ts,
-            nowElapsedMs = nowElapsedMs
+            nowElapsedMs = nowElapsedMs,
+            acquisitionFreshness = acqFreshness,
+            isDuplicate = duplicateAcquisition,
+            rebootDetected = rebootDetected
         )
 
         val rawImu = parseImuFields(root, seq, ts, nowElapsedMs)
         val imuValid = rawImu != null && !stagnantReading && !isAllZeroImu(rawImu)
         val imuSample = if (imuValid && rawImu != null) {
-            synchronized(recentImuSamples) {
-                if (recentImuSamples.size >= 25) recentImuSamples.pollFirst()
-                recentImuSamples.addLast(rawImu)
+            if (!duplicateAcquisition) {
+                synchronized(recentImuSamples) {
+                    if (recentImuSamples.size >= 25) recentImuSamples.pollFirst()
+                    recentImuSamples.addLast(rawImu)
+                }
+                imuFilter.update(rawImu)
+            } else {
+                _sensorData.value.imu ?: imuFilter.update(rawImu)
             }
-            imuFilter.update(rawImu)
         } else {
             null
         }
 
         val camActive = if (root.has("cameraReady")) root.optBoolean("cameraReady", true) else true
-        val tofWorking = tofFrame != null && (0 until 64).any {
-            tofFrame.validityFlags[it] == 5 && tofFrame.distancesMm[it] in TofFrame.MIN_VALID_MM..TofFrame.MAX_VALID_MM
-        }
+        val tofWorking = tofFrame != null && (0 until 64).any { tofFrame.isZoneValid(it) }
 
         val telemetry = DeviceTelemetry(
             sequence = seq,
@@ -446,27 +509,37 @@ class WifiSensorProvider @Inject constructor(
         stagnant: Boolean,
         seq: Long,
         ts: Long,
-        nowElapsedMs: Long
+        nowElapsedMs: Long,
+        acquisitionFreshness: com.smartvision.app.domain.models.AcquisitionFreshness,
+        isDuplicate: Boolean,
+        rebootDetected: Boolean
     ): TofFrame? {
         if (explicitReady == false) return null
         if (distArray == null || distArray.length() != 64) return null
 
+        val hasStatus = valArray != null && valArray.length() == 64
+
         // Preserve raw unfiltered ToF readings & validity flags for engineering diagnostics / thin-obstacle evaluation.
         val rawDistCopy = IntArray(64) { i -> distArray.optInt(i, -1) }
-        val rawValCopy = IntArray(64) { i -> valArray?.optInt(i, -1) ?: -1 }
+        val rawValCopy = IntArray(64) { i -> if (hasStatus) valArray!!.optInt(i, -1) else TofFrame.VALIDITY_UNKNOWN }
         lastRawTofDistancesMm = rawDistCopy
         lastRawTofValidity = rawValCopy
         lastRawTofReceivedElapsedMs = nowElapsedMs
 
         val distances = IntArray(64) { TofFrame.INVALID_DISTANCE_MM }
-        val validity = IntArray(64) { 255 }
+        val validity = IntArray(64) { if (hasStatus) 255 else TofFrame.VALIDITY_UNKNOWN }
         var validZones = 0
         for (i in 0 until 64) {
-            val d = distArray.optInt(i, -1)
-            val vFlag = valArray?.optInt(i, 5) ?: 5
-            if (vFlag == 5 && d in TofFrame.MIN_VALID_MM..TofFrame.MAX_VALID_MM) {
+            val d = rawDistCopy[i]
+            val vFlag = rawValCopy[i]
+            val validByStatus = if (hasStatus) {
+                vFlag == TofFrame.ST_STATUS_VALID || vFlag == TofFrame.ST_STATUS_LOW_CONF_6 || vFlag == TofFrame.ST_STATUS_LOW_CONF_9
+            } else {
+                true // Legacy firmware omits per-zone status; keep VALIDITY_UNKNOWN (-1), never invent status 5
+            }
+            if (validByStatus && d in TofFrame.MIN_VALID_MM..TofFrame.MAX_VALID_MM) {
                 distances[i] = d
-                validity[i] = 5
+                validity[i] = vFlag
                 validZones++
             }
         }
@@ -480,7 +553,11 @@ class WifiSensorProvider @Inject constructor(
             distancesMm = distances,
             validityFlags = validity,
             sensorStatus = SensorHealthStatus.OK,
-            provenance = DataProvenance.REAL_HARDWARE
+            provenance = DataProvenance.REAL_HARDWARE,
+            hasPerZoneStatus = hasStatus,
+            acquisitionFreshness = acquisitionFreshness,
+            isDuplicateAcquisition = isDuplicate,
+            rebootDetected = rebootDetected
         )
     }
 

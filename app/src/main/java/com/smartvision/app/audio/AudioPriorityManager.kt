@@ -30,6 +30,8 @@ class AudioPriorityManager @Inject constructor(
     private val lastMessageByKey = ConcurrentHashMap<String, String>()
     private var activeEvent: GuidanceEvent? = null
     private var interruptedNavigationEvent: GuidanceEvent? = null
+    @Volatile
+    private var activeSessionGeneration: Long = 0L
 
     private val _currentSpokenAlert = MutableStateFlow<GuidanceEvent?>(null)
     val currentSpokenAlert: StateFlow<GuidanceEvent?> = _currentSpokenAlert.asStateFlow()
@@ -38,6 +40,10 @@ class AudioPriorityManager @Inject constructor(
     var criticalCooldownMs: Long = 1_200L
     var sameMessageWarningBackoffMs: Long = 6_000L
     var sameMessageAwarenessBackoffMs: Long = 8_000L
+
+    fun setSessionGeneration(gen: Long) {
+        activeSessionGeneration = gen
+    }
 
     init {
         ttsManager.setOnIdleListener {
@@ -55,6 +61,12 @@ class AudioPriorityManager @Inject constructor(
         pruneExpired(nowElapsedMs)
 
         if (nowElapsedMs - event.createdAtElapsedMs > event.expiresAfterMs) {
+            return false
+        }
+        if (event.sessionGeneration != 0L && event.sessionGeneration != activeSessionGeneration) {
+            return false
+        }
+        if (event.validityCheck != null && !event.validityCheck.invoke()) {
             return false
         }
 
@@ -77,6 +89,10 @@ class AudioPriorityManager @Inject constructor(
                 if (current.priority == AudioPriority.P2_NAVIGATION) {
                     interruptedNavigationEvent = current.copy(expiresAfterMs = 15_000L)
                 }
+                // Do not let routine lower-priority chatter pile up behind urgent speech
+                if (event.priority == AudioPriority.P0_CRITICAL) {
+                    queue.removeAll { it.priority.level >= AudioPriority.P3_VOICE_RESPONSE.level }
+                }
                 dispatchImmediately(event, nowElapsedMs)
                 return true
             }
@@ -93,6 +109,8 @@ class AudioPriorityManager @Inject constructor(
     @Synchronized
     fun clearAll() {
         queue.clear()
+        lastSpokenByKey.clear()
+        lastMessageByKey.clear()
         interruptedNavigationEvent = null
         activeEvent = null
         _currentSpokenAlert.value = null
@@ -104,10 +122,14 @@ class AudioPriorityManager @Inject constructor(
         activeEvent = null
         pruneExpired(nowElapsedMs)
 
-        val next = queue.poll()
-        if (next != null) {
-            dispatchImmediately(next, nowElapsedMs)
-            return
+        while (true) {
+            val next = queue.poll() ?: break
+            val sessionOk = next.sessionGeneration == 0L || next.sessionGeneration == activeSessionGeneration
+            val validOk = next.validityCheck == null || next.validityCheck.invoke()
+            if (sessionOk && validOk) {
+                dispatchImmediately(next, nowElapsedMs)
+                return
+            }
         }
 
         val pendingNav = interruptedNavigationEvent

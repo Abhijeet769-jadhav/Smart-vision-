@@ -25,17 +25,18 @@ class ByteTracker(
         var box: RectF,
         var smoothedArea: Float,
         var expansionRatePerSec: Float = 0f,
-        var vx: Float = 0f,
-        var vy: Float = 0f,
+        var vxPerSec: Float = 0f,
+        var vyPerSec: Float = 0f,
         var lastSeenMs: Long,
         var ageFrames: Int = 1,
         var missedFrames: Int = 0
     ) {
-        fun predictBox(): RectF {
+        fun predictBox(nowTimestampMs: Long): RectF {
+            val dtSec = ((nowTimestampMs - lastSeenMs).coerceIn(30L, 500L)) / 1000f
             val w = box.width()
             val h = box.height()
-            val cx = (box.centerX() + vx).coerceIn(0f, 1f)
-            val cy = (box.centerY() + vy).coerceIn(0f, 1f)
+            val cx = (box.centerX() + vxPerSec * dtSec).coerceIn(0f, 1f)
+            val cy = (box.centerY() + vyPerSec * dtSec).coerceIn(0f, 1f)
             return RectF(
                 (cx - w / 2f).coerceIn(0f, 1f),
                 (cy - h / 2f).coerceIn(0f, 1f),
@@ -63,9 +64,9 @@ class ByteTracker(
         val matchedOutputs = mutableListOf<DetectionResult>()
         val unmatchedHigh = mutableListOf<DetectionResult>()
 
-        // Stage 1: Match high-confidence detections with existing tracks using IoU
+        // Stage 1: Match high-confidence detections with existing tracks using dt-aware IoU
         for (det in highDets) {
-            val bestIdx = findBestTrackMatch(det, unmatchedTrackIndices)
+            val bestIdx = findBestTrackMatch(det, unmatchedTrackIndices, timestampMs)
             if (bestIdx != null) {
                 unmatchedTrackIndices.remove(bestIdx)
                 val updated = updateTrack(tracks[bestIdx], det, timestampMs)
@@ -77,7 +78,7 @@ class ByteTracker(
 
         // Stage 2 (ByteTrack core): Recover occluded/lower-confidence detections against remaining tracks
         for (det in lowDets) {
-            val bestIdx = findBestTrackMatch(det, unmatchedTrackIndices)
+            val bestIdx = findBestTrackMatch(det, unmatchedTrackIndices, timestampMs)
             if (bestIdx != null) {
                 unmatchedTrackIndices.remove(bestIdx)
                 val updated = updateTrack(tracks[bestIdx], det, timestampMs)
@@ -117,13 +118,13 @@ class ByteTracker(
     @Synchronized
     fun activeTrackCount(): Int = tracks.count { it.missedFrames == 0 }
 
-    private fun findBestTrackMatch(det: DetectionResult, candidates: Set<Int>): Int? {
+    private fun findBestTrackMatch(det: DetectionResult, candidates: Set<Int>, nowTimestampMs: Long): Int? {
         var bestIdx: Int? = null
         var bestIou = matchIouThreshold
         for (idx in candidates) {
             val track = tracks[idx]
             if (track.label != det.label) continue
-            val predicted = track.predictBox()
+            val predicted = track.predictBox(nowTimestampMs)
             val overlap = iou(predicted, det.boundingBoxNormalized)
             if (overlap >= bestIou) {
                 bestIou = overlap
@@ -136,11 +137,11 @@ class ByteTracker(
     private fun updateTrack(track: TrackState, det: DetectionResult, timestampMs: Long): DetectionResult {
         val dtSec = ((timestampMs - track.lastSeenMs).coerceAtLeast(30L)) / 1000f
         val newBox = det.boundingBoxNormalized
-        val dx = newBox.centerX() - track.box.centerX()
-        val dy = newBox.centerY() - track.box.centerY()
+        val instVx = ((newBox.centerX() - track.box.centerX()) / dtSec).coerceIn(-3f, 3f)
+        val instVy = ((newBox.centerY() - track.box.centerY()) / dtSec).coerceIn(-3f, 3f)
 
-        track.vx = 0.5f * dx + 0.5f * track.vx
-        track.vy = 0.5f * dy + 0.5f * track.vy
+        track.vxPerSec = 0.5f * instVx + 0.5f * track.vxPerSec
+        track.vyPerSec = 0.5f * instVy + 0.5f * track.vyPerSec
 
         val newArea = boxArea(newBox)
         val prevSqrt = sqrt(track.smoothedArea.coerceAtLeast(1e-5f))

@@ -1,0 +1,7 @@
+ultralytics==8.4.14
+transformers==4.57.6
+torch>=2.6,<3
+torchvision>=0.21
+pillow>=10
+psutil>=5.9
+safetensors>=0.4.3

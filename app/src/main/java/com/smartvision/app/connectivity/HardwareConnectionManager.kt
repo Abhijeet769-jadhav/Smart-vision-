@@ -156,6 +156,24 @@ class HardwareConnectionManager @Inject constructor(
         } else false
     }
 
+    fun captureImuStationaryBiasWithDetails(): BiasCalibrationResult {
+        return if (_currentMode.value == OperatingHardwareMode.REAL_HARDWARE_WIFI) {
+            wifiSensorProvider.captureImuStationaryBiasWithDetails()
+        } else {
+            BiasCalibrationResult(false, 0, Float.NaN, 0f, 0f, 0f, "External IMU unavailable in Phone Camera mode.")
+        }
+    }
+
+    fun resetImuCalibration() {
+        if (_currentMode.value == OperatingHardwareMode.REAL_HARDWARE_WIFI) {
+            wifiSensorProvider.resetImuCalibration()
+        }
+    }
+
+    fun setImuAxisRemap(remap: com.smartvision.app.core.config.ImuAxisRemap) {
+        wifiSensorProvider.setImuAxisRemap(remap)
+    }
+
     fun captureEngineeringDiagnostics(): com.smartvision.app.hardwarelab.EngineeringDiagnosticsSnapshot {
         val now = android.os.SystemClock.elapsedRealtime()
         return com.smartvision.app.hardwarelab.EngineeringDiagnosticsSnapshot(

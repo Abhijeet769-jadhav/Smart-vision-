@@ -15,3 +15,14 @@
 __pycache__/
 *.pyc
 .venv/
+validation/data/
+validation/runs/
+validation/.venv/
+/videos/
+/SmartVision_DayPilot/local/
+/SmartVision_AutoTune/local/
+/SmartVision_AutoTune/.venv/
+/SmartVision_Dual/local/
+/SmartVision_Dual/.venv/
+.kotlin/
+hs_err_pid*.log

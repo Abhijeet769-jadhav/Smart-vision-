@@ -1,0 +1,401 @@
+{
+  "audit_commit": "68773a7cdb496a281610484a11658e986e368277",
+  "firmware_file_present": false,
+  "parameters": {
+    "network": {
+      "default_esp32_ip": {
+        "value": "192.168.55.21",
+        "unit": "IPv4",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:69",
+        "status": "implemented"
+      },
+      "sensor_endpoint": {
+        "value": "http://<host>/sensors",
+        "unit": "URL",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:83",
+        "status": "implemented"
+      },
+      "camera_endpoint": {
+        "value": "http://<host>:81/stream",
+        "unit": "URL",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:78",
+        "status": "implemented"
+      },
+      "sensor_poll_target_period": {
+        "value": 100,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiSensorProvider.kt:261",
+        "status": "implemented"
+      },
+      "sensor_poll_min_delay": {
+        "value": 30,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiSensorProvider.kt:261",
+        "status": "implemented"
+      },
+      "sensor_connect_timeout": {
+        "value": 2500,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiSensorProvider.kt:134",
+        "status": "implemented"
+      },
+      "sensor_read_timeout": {
+        "value": 2500,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiSensorProvider.kt:135",
+        "status": "implemented"
+      },
+      "sensor_probe_timeout": {
+        "value": 900,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiSensorProvider.kt:163",
+        "status": "implemented"
+      },
+      "sensor_stagnant_limit": {
+        "value": 25,
+        "unit": "consecutive identical payloads",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiSensorProvider.kt:511",
+        "status": "suspected_issue_SV-03"
+      },
+      "camera_connect_timeout": {
+        "value": 4000,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiCameraManager.kt:81",
+        "status": "implemented"
+      },
+      "camera_read_timeout": {
+        "value": 5000,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiCameraManager.kt:82",
+        "status": "implemented"
+      },
+      "camera_min_frame_bytes": {
+        "value": 256,
+        "unit": "bytes",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiCameraManager.kt:288",
+        "status": "implemented"
+      },
+      "camera_max_frame_bytes": {
+        "value": 524288,
+        "unit": "bytes",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/WifiCameraManager.kt:289",
+        "status": "implemented"
+      }
+    },
+    "ai_detector": {
+      "model_assets": {
+        "lite_320": {
+          "path": "app/src/main/assets/models/yolo26n_320_int8.tflite",
+          "bytes": 3100689,
+          "status": "verified_on_emulator_cpu"
+        },
+        "balanced_416": {
+          "path": "app/src/main/assets/models/yolo26n_416_int8.tflite",
+          "bytes": 3135889,
+          "status": "verified_on_emulator_cpu"
+        },
+        "performance_640": {
+          "path": "app/src/main/assets/models/yolo26n_640_int8.tflite",
+          "bytes": 3252330,
+          "status": "verified_on_emulator_cpu"
+        }
+      },
+      "default_resolution": {
+        "value": 320,
+        "unit": "px",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObjectDetector.kt:67",
+        "status": "implemented"
+      },
+      "prefer_gpu_default": {
+        "value": false,
+        "unit": "boolean",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:65",
+        "status": "implemented"
+      },
+      "cpu_threads_range": {
+        "value": "2..4",
+        "unit": "threads",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObjectDetector.kt:93",
+        "status": "implemented"
+      },
+      "detection_confidence_threshold": {
+        "value": 0.45,
+        "unit": "probability",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:60",
+        "status": "implemented"
+      },
+      "tracker_floor_confidence": {
+        "value": 0.22,
+        "unit": "probability",
+        "source": "app/src/main/java/com/smartvision/app/ai/SensorFusionEngine.kt:141",
+        "status": "implemented"
+      },
+      "nms_iou_threshold_fallback": {
+        "value": 0.45,
+        "unit": "IoU",
+        "source": "app/src/main/java/com/smartvision/app/ai/DetectionPostprocessor.kt:59",
+        "status": "implemented"
+      },
+      "max_detections": {
+        "value": 20,
+        "unit": "count",
+        "source": "app/src/main/java/com/smartvision/app/ai/DetectionPostprocessor.kt:60",
+        "status": "implemented"
+      },
+      "inference_interval_lite": {
+        "value": 280,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/core/performance/PerformanceProfileManager.kt:129",
+        "status": "implemented"
+      },
+      "inference_interval_balanced": {
+        "value": 170,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/core/performance/PerformanceProfileManager.kt:130",
+        "status": "implemented"
+      },
+      "inference_interval_performance": {
+        "value": 120,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/core/performance/PerformanceProfileManager.kt:131",
+        "status": "implemented"
+      },
+      "near_obstacle_speedup_factor": {
+        "value": 0.7,
+        "unit": "multiplier",
+        "source": "app/src/main/java/com/smartvision/app/ai/SensorFusionEngine.kt:129",
+        "status": "implemented"
+      },
+      "near_obstacle_speedup_threshold": {
+        "value": 1200,
+        "unit": "mm",
+        "source": "app/src/main/java/com/smartvision/app/ai/SensorFusionEngine.kt:128",
+        "status": "implemented"
+      },
+      "min_inference_interval": {
+        "value": 80,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/ai/SensorFusionEngine.kt:129",
+        "status": "implemented"
+      }
+    },
+    "bytetracker": {
+      "high_score_threshold": {
+        "value": 0.45,
+        "unit": "probability",
+        "source": "app/src/main/java/com/smartvision/app/ai/tracking/ByteTracker.kt:17",
+        "status": "implemented"
+      },
+      "low_score_threshold": {
+        "value": 0.2,
+        "unit": "probability",
+        "source": "app/src/main/java/com/smartvision/app/ai/tracking/ByteTracker.kt:18",
+        "status": "implemented"
+      },
+      "match_iou_threshold": {
+        "value": 0.25,
+        "unit": "IoU",
+        "source": "app/src/main/java/com/smartvision/app/ai/tracking/ByteTracker.kt:19",
+        "status": "implemented"
+      },
+      "max_lost_frames": {
+        "value": 10,
+        "unit": "frames",
+        "source": "app/src/main/java/com/smartvision/app/ai/tracking/ByteTracker.kt:20",
+        "status": "implemented"
+      }
+    },
+    "tof_processing": {
+      "min_valid_mm": {
+        "value": 20,
+        "unit": "mm",
+        "source": "app/src/main/java/com/smartvision/app/domain/models/SensorModels.kt:52",
+        "status": "implemented"
+      },
+      "max_valid_mm": {
+        "value": 4000,
+        "unit": "mm",
+        "source": "app/src/main/java/com/smartvision/app/domain/models/SensorModels.kt:53",
+        "status": "implemented"
+      },
+      "stale_threshold_ms": {
+        "value": 2000,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/TofProcessor.kt:19",
+        "status": "implemented"
+      },
+      "left_cols": {
+        "value": "0..2",
+        "unit": "column index",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:32",
+        "status": "implemented"
+      },
+      "centre_cols": {
+        "value": "3..4",
+        "unit": "column index",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:33",
+        "status": "implemented"
+      },
+      "right_cols": {
+        "value": "5..7",
+        "unit": "column index",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:34",
+        "status": "implemented"
+      },
+      "ema_min_alpha": {
+        "value": 0.28,
+        "unit": "gain",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/TofProcessor.kt:20",
+        "status": "implemented"
+      },
+      "ema_max_alpha": {
+        "value": 0.85,
+        "unit": "gain",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/TofProcessor.kt:21",
+        "status": "implemented"
+      },
+      "outlier_jump_ratio": {
+        "value": 0.35,
+        "unit": "ratio",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/TofProcessor.kt:136",
+        "status": "suspected_issue_SV-06"
+      },
+      "outlier_jump_abs_mm": {
+        "value": 250,
+        "unit": "mm",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/TofProcessor.kt:136",
+        "status": "suspected_issue_SV-06"
+      },
+      "closing_speed_deadzone_mps": {
+        "value": 0.05,
+        "unit": "m/s",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/TofProcessor.kt:173",
+        "status": "implemented"
+      },
+      "ttc_min_closing_speed_mps": {
+        "value": 0.25,
+        "unit": "m/s",
+        "source": "app/src/main/java/com/smartvision/app/connectivity/TofProcessor.kt:177",
+        "status": "implemented"
+      }
+    },
+    "imu_and_fusion": {
+      "madgwick_beta": {
+        "value": 0.08,
+        "unit": "gain",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:48",
+        "status": "implemented"
+      },
+      "camera_horizontal_fov_deg": {
+        "value": 62.0,
+        "unit": "deg",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:45",
+        "status": "unverified_on_hardware"
+      },
+      "tof_horizontal_fov_deg": {
+        "value": 45.0,
+        "unit": "deg",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:46",
+        "status": "implemented"
+      },
+      "horizontal_offset_fraction": {
+        "value": 0.0,
+        "unit": "normalized",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:43",
+        "status": "uncalibrated"
+      },
+      "vertical_offset_fraction": {
+        "value": 0.0,
+        "unit": "normalized",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:44",
+        "status": "unused"
+      },
+      "time_sync_tolerance_ms": {
+        "value": 350,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:47",
+        "status": "implemented"
+      },
+      "max_stable_head_yaw_rate_dps": {
+        "value": 120.0,
+        "unit": "deg/s",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObstacleAnalyzer.kt:288",
+        "status": "implemented"
+      },
+      "min_box_area_for_association": {
+        "value": 0.025,
+        "unit": "normalized area",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObstacleAnalyzer.kt:66",
+        "status": "implemented"
+      }
+    },
+    "risk_and_audio": {
+      "critical_distance_cm": {
+        "value": 50,
+        "unit": "cm",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:26",
+        "status": "implemented"
+      },
+      "warning_distance_cm": {
+        "value": 100,
+        "unit": "cm",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:27",
+        "status": "implemented"
+      },
+      "awareness_distance_cm": {
+        "value": 200,
+        "unit": "cm",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:28",
+        "status": "implemented"
+      },
+      "hysteresis_mm": {
+        "value": 150,
+        "unit": "mm",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObstacleAnalyzer.kt:287",
+        "status": "implemented"
+      },
+      "effective_dist_speed_gain": {
+        "value": 350,
+        "unit": "mm per (m/s)",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObstacleAnalyzer.kt:98",
+        "status": "implemented"
+      },
+      "dynamic_critical_ttc_sec": {
+        "value": 1.2,
+        "unit": "s",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObstacleAnalyzer.kt:114",
+        "status": "implemented"
+      },
+      "dynamic_warning_ttc_sec": {
+        "value": 2.2,
+        "unit": "s",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObstacleAnalyzer.kt:116",
+        "status": "implemented"
+      },
+      "dynamic_critical_closing_speed_mps": {
+        "value": 1.6,
+        "unit": "m/s",
+        "source": "app/src/main/java/com/smartvision/app/ai/ObstacleAnalyzer.kt:115",
+        "status": "implemented"
+      },
+      "critical_cooldown_ms": {
+        "value": 1200,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:63",
+        "status": "implemented"
+      },
+      "default_alert_cooldown_ms": {
+        "value": 2500,
+        "unit": "ms",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:62",
+        "status": "implemented"
+      },
+      "default_verbosity": {
+        "value": "CONCISE",
+        "unit": "enum",
+        "source": "app/src/main/java/com/smartvision/app/core/config/AppConfig.kt:59",
+        "status": "implemented"
+      }
+    }
+  }
+}
