@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
@@ -35,11 +36,19 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Single-stream HTTP MJPEG client matched to ESP32-S3 port 81 `/stream`.
- * - Maintains one active HTTP call and one shared OkHttpClient
- * - Validates JPEG boundaries (SOI 0xFFD8 .. EOI 0xFFD9) and frame sizes
- * - Keeps latest frame only (drops outdated frames)
- * - Uses Wi-Fi Network socket binding when present so cellular GPS/Maps keeps working
+ * Single-stream resilient HTTP MJPEG client matched to fixed ESP32-S3 port 81 `/stream`.
+ *
+ * Fixes for observed dark/close-object drops and stuck "Connection Lost" states:
+ * - Never permanently gives up retrying after 6 failures; auto-reconnects with bounded backoff
+ *   until [stopStream] is explicitly called.
+ * - Enforces settle delay on BOTH exceptions AND clean EOF so the ESP32 single-threaded HTTP
+ *   server can cleanly release its previous LwIP socket.
+ * - Parses multipart `Content-Length:` headers directly (fast, immune to stray 0xFF 0xD8 bytes
+ *   inside noisy low-light JPEGs) with safe fallback to SOI/EOI scanning.
+ * - Runs a dedicated stale-frame watchdog that transitions to STALE and resets FPS to 0 when
+ *   no frame arrives within [STALE_FRAME_THRESHOLD_MS] (never leaves "18.0 FPS" on a dead stream).
+ * - Uses `retryOnConnectionFailure(false)` and longer `8s` read timeout for dark-scene exposure.
+ * - Invalidates cached socket factory on error so Wi-Fi/hotspot switches recover automatically.
  */
 @Singleton
 class WifiCameraManager @Inject constructor(
@@ -55,8 +64,11 @@ class WifiCameraManager @Inject constructor(
     override val metrics: StateFlow<CameraMetrics> = _metrics.asStateFlow()
 
     private var streamJob: Job? = null
+    private var watchdogJob: Job? = null
     @Volatile
     private var activeCall: Call? = null
+    @Volatile
+    private var streamWanted: Boolean = false
     private var currentStreamUrl: String = AppSettings.DEFAULT_ESP32_STREAM_URL
 
     @Volatile
@@ -87,6 +99,12 @@ class WifiCameraManager @Inject constructor(
     }
 
     @Synchronized
+    private fun invalidateClient() {
+        cachedClient = null
+        cachedWifiHandle = null
+    }
+
+    @Synchronized
     private fun getSharedClient(): OkHttpClient {
         val wifiNet = findWifiNetwork()
         val handle = wifiNet?.networkHandle
@@ -95,8 +113,9 @@ class WifiCameraManager @Inject constructor(
             return existing
         }
         val builder = OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false) // Prevent overlapping sockets on ESP32 single-client port 81
             .addInterceptor(LocalNetworkGuard.CleartextLocalOnlyInterceptor())
         if (wifiNet != null) {
             builder.socketFactory(wifiNet.socketFactory)
@@ -118,41 +137,105 @@ class WifiCameraManager @Inject constructor(
 
     override suspend fun startStream(streamUrl: String) {
         currentStreamUrl = streamUrl.trim()
+        streamWanted = true
         streamJob?.cancel()
-        activeCall?.cancel()
+        watchdogJob?.cancel()
+        runCatching { activeCall?.cancel() }
+        activeCall = null
 
         _metrics.value = CameraMetrics(
             connectionState = ConnectionState.CONNECTING,
             provenance = DataProvenance.REAL_HARDWARE
         )
 
+        watchdogJob = scope.launch {
+            while (isActive && streamWanted) {
+                delay(WATCHDOG_INTERVAL_MS)
+                val lastArrival = lastFrameArrivalElapsedMs
+                val state = _metrics.value.connectionState
+                if (lastArrival > 0L && state == ConnectionState.LIVE) {
+                    val age = (SystemClock.elapsedRealtime() - lastArrival).coerceAtLeast(0L)
+                    if (age >= STALE_FRAME_THRESHOLD_MS) {
+                        fpsFrames = 0
+                        fpsBytes = 0L
+                        fpsWindowStartMs = SystemClock.elapsedRealtime()
+                        _metrics.value = _metrics.value.copy(
+                            connectionState = ConnectionState.STALE,
+                            fps = 0f,
+                            throughputKbps = 0f,
+                            errorMessage = "Frame stalled (${age / 1000.0}s) — reconnecting",
+                            provenance = DataProvenance.REAL_HARDWARE
+                        )
+                        // Force-cancel stalled read so the reconnect loop recovers promptly
+                        runCatching { activeCall?.cancel() }
+                    }
+                }
+            }
+        }
+
         streamJob = scope.launch {
             var retryCount = 0
-            while (isActive) {
+            // Brief settle pause if a previous stream was just cancelled
+            delay(150L)
+            while (isActive && streamWanted) {
+                var framesInThisAttempt = 0
                 try {
-                    streamMjpegLoop(currentStreamUrl)
-                    retryCount = 0
-                    streamRetryCount = 0
-                } catch (e: Exception) {
-                    if (!isActive) break
-                    retryCount++
+                    framesInThisAttempt = streamMjpegLoop(currentStreamUrl)
+                    if (!isActive || !streamWanted) break
+                    // Clean EOF from ESP32 (dark scene / close object / socket close):
+                    // never spin in a 0 ms loop — back off cleanly so ESP32 LwIP recovers.
+                    retryCount = if (framesInThisAttempt > 0) 1 else (retryCount + 1)
                     streamRetryCount = retryCount
-                    Log.w(TAG, "Camera stream attempt #$retryCount failed: ${e.message}")
+                    resetLiveThroughput()
                     _metrics.value = _metrics.value.copy(
-                        connectionState = if (retryCount >= 4) ConnectionState.ERROR else ConnectionState.CONNECTING,
-                        errorMessage = e.message ?: "Camera stream unavailable",
+                        connectionState = ConnectionState.CONNECTING,
+                        fps = 0f,
+                        throughputKbps = 0f,
+                        errorMessage = if (framesInThisAttempt > 0) {
+                            "Stream ended — reconnecting..."
+                        } else {
+                            "Camera returned empty stream — retrying..."
+                        },
                         provenance = DataProvenance.REAL_HARDWARE
                     )
-                    if (retryCount >= 6) break
-                    delay((retryCount * 1_000L).coerceAtMost(4_000L))
+                } catch (e: Exception) {
+                    if (!isActive || !streamWanted) break
+                    retryCount++
+                    streamRetryCount = retryCount
+                    invalidateClient() // Rebind in case Wi-Fi handle changed
+                    resetLiveThroughput()
+                    Log.w(TAG, "Camera stream attempt #$retryCount failed: ${e.message}")
+                    _metrics.value = _metrics.value.copy(
+                        connectionState = if (retryCount >= 3) ConnectionState.ERROR else ConnectionState.CONNECTING,
+                        fps = 0f,
+                        throughputKbps = 0f,
+                        errorMessage = "${e.message ?: "Camera stream unavailable"} (retry #$retryCount)",
+                        provenance = DataProvenance.REAL_HARDWARE
+                    )
+                } finally {
+                    activeCall = null
                 }
+                if (!isActive || !streamWanted) break
+                val backoffMs = computeReconnectBackoffMs(retryCount, framesInThisAttempt > 0)
+                delay(backoffMs)
             }
         }
     }
 
-    private fun streamMjpegLoop(url: String) {
+    private fun resetLiveThroughput() {
+        fpsFrames = 0
+        fpsBytes = 0L
+        fpsWindowStartMs = SystemClock.elapsedRealtime()
+    }
+
+    private fun streamMjpegLoop(url: String): Int {
         val client = getSharedClient()
-        val call = client.newCall(Request.Builder().url(url).build())
+        val req = Request.Builder()
+            .url(url)
+            .header("Cache-Control", "no-cache")
+            .header("Connection", "close")
+            .build()
+        val call = client.newCall(req)
         activeCall = call
         call.execute().use { response ->
             if (!response.isSuccessful) {
@@ -163,67 +246,157 @@ class WifiCameraManager @Inject constructor(
 
             if (contentType.contains("image/jpeg", ignoreCase = true)) {
                 val bytes = body.bytes()
-                emitDecodedJpeg(bytes, SystemClock.elapsedRealtime())
-                return
+                return if (emitDecodedJpeg(bytes, SystemClock.elapsedRealtime())) 1 else 0
             }
 
-            parseMjpegStream(body.byteStream(), maxFrames = Int.MAX_VALUE)
+            return parseMjpegStream(body.byteStream(), maxFrames = Int.MAX_VALUE)
         }
     }
 
-    private fun parseMjpegStream(input: InputStream, maxFrames: Int) {
-        val readBuffer = ByteArray(8192)
+    /**
+     * Parses multipart MJPEG preferring exact `Content-Length:` byte reads when present,
+     * with safe fallback to raw JPEG SOI (`0xFF 0xD8`) .. EOI (`0xFF 0xD9`) scanning.
+     *
+     * Returns the count of valid frames emitted.
+     */
+    internal fun parseMjpegStream(
+        input: InputStream,
+        maxFrames: Int,
+        shouldContinue: () -> Boolean = { streamWanted || maxFrames == 1 },
+        frameHandler: (bytes: ByteArray, startMs: Long) -> Boolean = { b, ts -> emitDecodedJpeg(b, ts) }
+    ): Int {
+        val stream = if (input is BufferedInputStream) input else BufferedInputStream(input, 16384)
+        var parsedFrames = 0
+        val lineBuf = ByteArrayOutputStream(256)
+
+        while (parsedFrames < maxFrames && shouldContinue()) {
+            val contentLength = readNextPartContentLength(stream, lineBuf) ?: break
+            if (contentLength in MIN_FRAME_BYTES..MAX_FRAME_BYTES) {
+                val startMs = SystemClock.elapsedRealtime()
+                val bytes = readExactBytes(stream, contentLength) ?: break
+                if (looksLikeJpeg(bytes)) {
+                    if (frameHandler(bytes, startMs)) {
+                        parsedFrames++
+                    }
+                } else {
+                    incrementDropped()
+                }
+            } else {
+                // Header lacked a valid Content-Length — fall back to SOI/EOI scan for one frame.
+                val startMs = SystemClock.elapsedRealtime()
+                val scanned = readSingleJpegByMarkers(stream) ?: break
+                if (frameHandler(scanned, startMs)) {
+                    parsedFrames++
+                } else {
+                    incrementDropped()
+                }
+            }
+        }
+        return parsedFrames
+    }
+
+    /**
+     * Reads multipart headers up to the blank line (`\r\n\r\n`).
+     * Returns:
+     * - `> 0` when a `Content-Length:` header was parsed
+     * - `0` when a header block ended without `Content-Length` (or raw JPEG bytes started immediately)
+     * - `null` on clean EOF
+     */
+    private fun readNextPartContentLength(stream: BufferedInputStream, lineBuf: ByteArrayOutputStream): Int? {
+        var contentLength = 0
+        var sawAnyHeaderLine = false
+        stream.mark(2)
+        val b0 = stream.read()
+        if (b0 < 0) return null
+        val b1 = stream.read()
+        if (b1 < 0) return null
+        stream.reset()
+        // If stream begins directly with raw JPEG SOI (no multipart headers), signal marker fallback.
+        if (b0 == 0xFF && b1 == 0xD8) return 0
+
+        while (true) {
+            lineBuf.reset()
+            while (true) {
+                val c = stream.read()
+                if (c < 0) return null
+                if (c == '\n'.code) break
+                if (c != '\r'.code && lineBuf.size() < 256) {
+                    lineBuf.write(c)
+                }
+            }
+            val line = lineBuf.toString("US-ASCII").trim()
+            if (line.isEmpty()) {
+                if (sawAnyHeaderLine) return contentLength
+                continue
+            }
+            sawAnyHeaderLine = true
+            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                val parsed = line.substringAfter(':').trim().toIntOrNull()
+                if (parsed != null && parsed > 0) {
+                    contentLength = parsed
+                }
+            }
+        }
+    }
+
+    private fun readExactBytes(stream: InputStream, count: Int): ByteArray? {
+        val out = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val read = stream.read(out, offset, count - offset)
+            if (read <= 0) return null
+            offset += read
+        }
+        return out
+    }
+
+    private fun readSingleJpegByMarkers(stream: InputStream): ByteArray? {
         val jpegBuffer = ByteArrayOutputStream(32768)
         var inFrame = false
         var prevByte = -1
-        var frameStartMs = SystemClock.elapsedRealtime()
-        var parsedFrames = 0
-
-        while (parsedFrames < maxFrames) {
-            val read = input.read(readBuffer)
-            if (read <= 0) break
-
-            for (i in 0 until read) {
-                val b = readBuffer[i].toInt() and 0xFF
-                if (!inFrame) {
-                    if (prevByte == 0xFF && b == 0xD8) { // JPEG SOI
-                        inFrame = true
-                        frameStartMs = SystemClock.elapsedRealtime()
-                        jpegBuffer.reset()
-                        jpegBuffer.write(0xFF)
-                        jpegBuffer.write(0xD8)
-                    }
+        var skippedNoise = 0
+        while (true) {
+            val next = stream.read()
+            if (next < 0) return null
+            val b = next and 0xFF
+            if (!inFrame) {
+                if (prevByte == 0xFF && b == 0xD8) { // JPEG SOI
+                    inFrame = true
+                    jpegBuffer.reset()
+                    jpegBuffer.write(0xFF)
+                    jpegBuffer.write(0xD8)
                 } else {
-                    jpegBuffer.write(b)
-                    if (prevByte == 0xFF && b == 0xD9) { // JPEG EOI
-                        inFrame = false
-                        val frameBytes = jpegBuffer.toByteArray()
-                        if (frameBytes.size in MIN_FRAME_BYTES..MAX_FRAME_BYTES) {
-                            emitDecodedJpeg(frameBytes, frameStartMs)
-                            parsedFrames++
-                            if (parsedFrames >= maxFrames) break
-                        } else {
-                            incrementDropped()
-                        }
-                    } else if (jpegBuffer.size() > MAX_FRAME_BYTES) {
-                        inFrame = false
-                        jpegBuffer.reset()
-                        incrementDropped()
-                    }
+                    skippedNoise++
+                    if (skippedNoise > MAX_FRAME_BYTES) return null
                 }
-                prevByte = b
+            } else {
+                jpegBuffer.write(b)
+                if (prevByte == 0xFF && b == 0xD9) { // JPEG EOI
+                    val frameBytes = jpegBuffer.toByteArray()
+                    return if (frameBytes.size in MIN_FRAME_BYTES..MAX_FRAME_BYTES) frameBytes else null
+                } else if (jpegBuffer.size() > MAX_FRAME_BYTES) {
+                    return null
+                }
             }
+            prevByte = b
         }
+    }
+
+    private fun looksLikeJpeg(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        val soi = (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xFF) == 0xD8
+        val eoi = (bytes[bytes.size - 2].toInt() and 0xFF) == 0xFF && (bytes[bytes.size - 1].toInt() and 0xFF) == 0xD9
+        return soi && eoi
     }
 
     private fun incrementDropped() {
         _metrics.value = _metrics.value.copy(droppedFrames = _metrics.value.droppedFrames + 1)
     }
 
-    private fun emitDecodedJpeg(bytes: ByteArray, startMs: Long) {
+    private fun emitDecodedJpeg(bytes: ByteArray, startMs: Long): Boolean {
         if (bytes.size < MIN_FRAME_BYTES || bytes.size > MAX_FRAME_BYTES) {
             incrementDropped()
-            return
+            return false
         }
         val opts = BitmapFactory.Options().apply {
             inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
@@ -231,7 +404,7 @@ class WifiCameraManager @Inject constructor(
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) {
             incrementDropped()
-            return
+            return false
         }
 
         val now = SystemClock.elapsedRealtime()
@@ -251,7 +424,6 @@ class WifiCameraManager @Inject constructor(
         }
 
         // SV-04 fix: use JPEG SOI arrival time (same SystemClock.elapsedRealtime domain as ToF receivedAtElapsedMs)
-        // so JPEG decode duration does not skew camera-to-ToF temporal alignment.
         _latestFrame.value = CameraFrame(
             bitmap = bitmap,
             timestampElapsedMs = startMs,
@@ -275,14 +447,20 @@ class WifiCameraManager @Inject constructor(
             errorMessage = null,
             provenance = DataProvenance.REAL_HARDWARE
         )
+        return true
     }
 
     override suspend fun stopStream() {
+        streamWanted = false
         streamJob?.cancel()
         streamJob = null
-        activeCall?.cancel()
+        watchdogJob?.cancel()
+        watchdogJob = null
+        runCatching { activeCall?.cancel() }
         activeCall = null
         _latestFrame.value = null
+        lastFrameArrivalElapsedMs = 0L
+        resetLiveThroughput()
         _metrics.value = CameraMetrics(connectionState = ConnectionState.DISCONNECTED)
     }
 
@@ -298,7 +476,11 @@ class WifiCameraManager @Inject constructor(
         }
         return runCatching {
             val client = getSharedClient()
-            val req = Request.Builder().url(currentStreamUrl).build()
+            val req = Request.Builder()
+                .url(currentStreamUrl)
+                .header("Cache-Control", "no-cache")
+                .header("Connection", "close")
+                .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body ?: return@use null
@@ -312,5 +494,14 @@ class WifiCameraManager @Inject constructor(
         private const val TAG = "WifiCameraManager"
         private const val MIN_FRAME_BYTES = 256
         private const val MAX_FRAME_BYTES = 512 * 1024
+        private const val CONNECT_TIMEOUT_MS = 5_000L
+        private const val READ_TIMEOUT_MS = 8_000L
+        private const val STALE_FRAME_THRESHOLD_MS = 3_000L
+        private const val WATCHDOG_INTERVAL_MS = 750L
+
+        internal fun computeReconnectBackoffMs(retryCount: Int, hadFrames: Boolean): Long {
+            if (hadFrames) return 350L
+            return (retryCount.coerceAtLeast(1) * 500L).coerceIn(400L, 2_500L)
+        }
     }
 }

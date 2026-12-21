@@ -1,0 +1,5 @@
+#pragma once
+// Copy this file to Hotspot.h (ignored by Git) and enter your mobile hotspot credentials.
+// Do NOT commit real Wi-Fi credentials.
+const char* WIFI_SSID = "YOUR_HOTSPOT_SSID";
+const char* WIFI_PASSWORD = "YOUR_HOTSPOT_PASSWORD";

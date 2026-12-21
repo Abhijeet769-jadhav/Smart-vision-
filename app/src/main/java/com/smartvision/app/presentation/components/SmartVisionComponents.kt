@@ -94,7 +94,9 @@ fun ConnectionStatusBadge(state: ConnectionState, modifier: Modifier = Modifier)
                 text = state.displayName,
                 style = MaterialTheme.typography.labelMedium,
                 color = fg,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

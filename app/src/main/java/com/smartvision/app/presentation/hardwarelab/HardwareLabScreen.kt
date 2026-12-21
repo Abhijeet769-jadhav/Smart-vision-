@@ -57,6 +57,8 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
     val engDiag by viewModel.engineeringDiagnostics.collectAsStateWithLifecycle()
     val traceEntries by viewModel.decisionTraceEntries.collectAsStateWithLifecycle()
     val shadowFusion by viewModel.shadowFusionEnabled.collectAsStateWithLifecycle()
+    val contextReview by viewModel.contextReviewSnapshot.collectAsStateWithLifecycle()
+    val calAssistant by viewModel.calibrationAssistantState.collectAsStateWithLifecycle()
     val recordingPath by viewModel.recordingSessionPath.collectAsStateWithLifecycle()
     val calMsg by viewModel.lastCalibrationMessage.collectAsStateWithLifecycle()
     val lastExportPath by viewModel.lastExportPath.collectAsStateWithLifecycle()
@@ -85,13 +87,13 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ESP32 Wi-Fi (${settings.esp32Host})", fontWeight = FontWeight.Bold)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Sensors: ")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Sensors:", style = MaterialTheme.typography.bodyMedium)
                         ConnectionStatusBadge(sensorFrame.connectionState)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Camera: ")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Camera:", style = MaterialTheme.typography.bodyMedium)
                         ConnectionStatusBadge(camMetrics.connectionState)
                     }
                 }
@@ -114,9 +116,13 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                     ) {
                         Text("Test ESP32")
                     }
+                    val streamActive = camMetrics.connectionState == com.smartvision.app.domain.models.ConnectionState.LIVE ||
+                        camMetrics.connectionState == com.smartvision.app.domain.models.ConnectionState.CONNECTING ||
+                        camMetrics.connectionState == com.smartvision.app.domain.models.ConnectionState.STALE ||
+                        camMetrics.connectionState == com.smartvision.app.domain.models.ConnectionState.DEGRADED
                     Button(
                         onClick = {
-                            if (camMetrics.connectionState.isOperational) {
+                            if (streamActive) {
                                 viewModel.stopCameraStream()
                             } else if (settings.hardwareMode == OperatingHardwareMode.PHONE_CAMERA_ONLY && !permissions.cameraGranted) {
                                 camPermLauncher.launch(Manifest.permission.CAMERA)
@@ -126,7 +132,7 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                         },
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Text(if (camMetrics.connectionState.isOperational) "Stop Stream" else "Start Stream")
+                        Text(if (streamActive) "Stop Stream" else "Start Stream")
                     }
                 }
             }
@@ -138,8 +144,19 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val frameStatus = when {
+                    camMetrics.connectionState == com.smartvision.app.domain.models.ConnectionState.LIVE && camMetrics.width > 0 ->
+                        "${camMetrics.width}x${camMetrics.height} @ ${"%.1f".format(camMetrics.fps)} FPS"
+                    camMetrics.connectionState == com.smartvision.app.domain.models.ConnectionState.STALE ->
+                        camMetrics.errorMessage ?: "Stream stalled — reconnecting"
+                    camMetrics.connectionState == com.smartvision.app.domain.models.ConnectionState.CONNECTING ->
+                        camMetrics.errorMessage ?: "Connecting / waiting for frame..."
+                    camMetrics.connectionState == com.smartvision.app.domain.models.ConnectionState.ERROR ->
+                        camMetrics.errorMessage ?: "Connection lost — retrying..."
+                    else -> "No frame"
+                }
                 Text(
-                    "Camera: ${camMetrics.connectionState.displayName} | ${if (camMetrics.width > 0) "${camMetrics.width}x${camMetrics.height}" else "No frame"} @ ${"%.1f".format(camMetrics.fps)} FPS",
+                    "Camera: ${camMetrics.connectionState.displayName} | $frameStatus",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Button(
@@ -299,6 +316,14 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold
                     )
+                    Text(
+                        "Timestamp Src: ${d.timestampSource} | Android Seq: ${d.androidResponseSequence}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Health: ${d.sensorHealthSummary}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     Text("Network: ${d.selectedNetworkInfo}", style = MaterialTheme.typography.bodySmall)
                     Text(
                         "Sensor Age: ${d.sensorFreshnessMs?.let { "$it ms" } ?: "Unknown"} | HTTP: ${d.sensorHttpLatencyMs} ms",
@@ -336,6 +361,139 @@ fun HardwareLabScreen(viewModel: SmartVisionViewModel) {
                     "Tap Refresh Diagnostics or Export TXT/JSON to snapshot live telemetry.",
                     style = MaterialTheme.typography.bodySmall
                 )
+            }
+        }
+
+        // Calibration Assistant (Legacy Fixed Firmware — Android-side only)
+        SectionHeading("Calibration Assistant (Legacy Firmware)")
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "Status: ${if (settings.calibration.calibrationVerified) "VERIFIED" else "UNVERIFIED"} | IMU Units: ${calAssistant.detectedUnitLabel} | Gravity Axis: ${calAssistant.gravityAxisLabel}",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(calAssistant.gravityCheckMessage, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.verifyGravityAndUnits() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Verify Gravity") }
+                    OutlinedButton(
+                        onClick = { viewModel.cycleCalibrationReferenceMm() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Ref: ${calAssistant.referenceDistanceMm} mm") }
+                }
+                Text("Record physical target at ${calAssistant.referenceDistanceMm} mm:", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.recordCalibrationTarget("LEFT") },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Rec L") }
+                    OutlinedButton(
+                        onClick = { viewModel.recordCalibrationTarget("CENTRE") },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Rec C") }
+                    OutlinedButton(
+                        onClick = { viewModel.recordCalibrationTarget("RIGHT") },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Rec R") }
+                }
+                if (calAssistant.measurements.isNotEmpty()) {
+                    val mText = listOf("LEFT", "CENTRE", "RIGHT").mapNotNull { side ->
+                        calAssistant.measurements[side]?.let { "$side=${it.measuredMm}mm(err=${it.errorMm})" }
+                    }.joinToString(" | ")
+                    Text(
+                        "$mText | Mean|err|=${calAssistant.meanAbsResidualMm?.let { "%.0f mm".format(it) } ?: "N/A"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { viewModel.adjustCameraTofHorizontalOffset(-0.02f) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Offset -") }
+                    Text(
+                        "Cam→ToF Offset: ${"%.2f".format(calAssistant.horizontalOffsetFraction)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.adjustCameraTofHorizontalOffset(0.02f) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Offset +") }
+                }
+                Text(calAssistant.statusMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.saveVerifiedCalibration() },
+                        enabled = calAssistant.canMarkVerified,
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Save Verified") }
+                    OutlinedButton(
+                        onClick = { viewModel.rollbackCalibration() },
+                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                    ) { Text("Reset Cal") }
+                }
+            }
+        }
+
+        // Context Review (Silent Comparison Mode — zero audio, no steering)
+        SectionHeading("Context Review (Silent Comparison)")
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Mode: ${contextReview.mode} | Status: ${contextReview.status}",
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Confidence: ${contextReview.confidenceLevel} | Timestamp Src: ${contextReview.timestampSource} | Android Seq: ${contextReview.androidResponseSequence}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Proposal: ${contextReview.proposal} (${contextReview.reason}) | Live Risk: ${contextReview.liveBaselineRisk} | Audio ID: ${contextReview.liveAudioEventId ?: "none"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Track: ${contextReview.trackId ?: "-"} | Zone: ${contextReview.zone ?: "-"} | Samples: ${contextReview.samples ?: "-"} | Trend: ${contextReview.trend ?: "UNKNOWN"} | Path: ${contextReview.path ?: "UNKNOWN"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Closing Speed: ${contextReview.closingSpeedDisplay()} | Freshness: ${contextReview.sourceFreshness}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "Queue Drops: ${contextReview.queueDrops} | Queue Age: ${contextReview.queueAgeMs} ms | Processing: ${contextReview.processingMs} ms | Episodes: ${contextReview.episodeCount}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (!contextReview.calibrationVerified && contextReview.missingFields.isNotEmpty()) {
+                    Text(
+                        "Missing Physical Calibration: ${contextReview.missingFields.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SmartVisionColors.Warning
+                    )
+                }
+                contextReview.lastError?.let { err ->
+                    Text(
+                        "Last Error (contained): $err",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SmartVisionColors.Critical
+                    )
+                }
+                OutlinedButton(
+                    onClick = { viewModel.runSyntheticContextCheck() },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Run Synthetic Context Check (Test Only)")
+                }
+                contextReview.syntheticCheckSummary?.let { summary ->
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 

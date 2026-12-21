@@ -64,6 +64,9 @@ data class CameraToTofCalibration(
     val tofVerticalFovDeg: Float = 45f,
     val timeSyncToleranceMs: Long = 350L,
     val madgwickBeta: Float = 0.08f,
+    val imuUnitsVerified: Boolean = false,
+    val imuAccelScaleToSi: Float = 9.80665f,
+    val imuGyroScaleToDps: Float = 1.0f,
     val zoneMapping: TofZoneMappingConfig = TofZoneMappingConfig(),
     val imuAxisRemap: ImuAxisRemap = ImuAxisRemap()
 )

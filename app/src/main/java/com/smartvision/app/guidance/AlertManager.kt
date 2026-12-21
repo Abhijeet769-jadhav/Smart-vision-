@@ -23,9 +23,14 @@ class AlertManager @Inject constructor(
         expiresAfterMs: Long = defaultExpiryFor(priority),
         sessionGeneration: Long = 0L,
         hazardId: String? = null,
-        validityCheck: (() -> Boolean)? = null
+        utteranceId: String? = null,
+        validityCheck: (() -> Boolean)? = null,
+        onDelivery: ((Boolean) -> Unit)? = null
     ): Boolean {
-        if (message.isBlank()) return false
+        if (message.isBlank()) {
+            onDelivery?.invoke(false)
+            return false
+        }
         val event = GuidanceEvent(
             id = UUID.randomUUID().toString(),
             dedupKey = dedupKey,
@@ -36,9 +41,15 @@ class AlertManager @Inject constructor(
             interruptLowerPriority = priority.level <= AudioPriority.P1_OBSTACLE_WARNING.level,
             sessionGeneration = sessionGeneration,
             hazardId = hazardId,
-            validityCheck = validityCheck
+            utteranceId = utteranceId,
+            validityCheck = validityCheck,
+            onDelivery = onDelivery
         )
         return audioPriorityManager.submit(event)
+    }
+
+    fun cancelPendingHazards(sessionGeneration: Long) {
+        audioPriorityManager.cancelPendingHazards(sessionGeneration)
     }
 
     fun clearAll() {

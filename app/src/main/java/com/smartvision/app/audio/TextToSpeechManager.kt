@@ -33,6 +33,7 @@ class TextToSpeechManager @Inject constructor(
     val lastSpokenText: StateFlow<String> = _lastSpokenText.asStateFlow()
 
     private var onIdleCallback: (() -> Unit)? = null
+    private val utteranceCallbacks = java.util.concurrent.ConcurrentHashMap<String, (Boolean) -> Unit>()
 
     init {
         runCatching {
@@ -48,9 +49,11 @@ class TextToSpeechManager @Inject constructor(
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     _isSpeaking.value = true
+                    utteranceId?.let { utteranceCallbacks.remove(it)?.invoke(true) }
                 }
 
                 override fun onDone(utteranceId: String?) {
+                    utteranceId?.let { utteranceCallbacks.remove(it) }
                     _isSpeaking.value = false
                     bluetoothAudioManager.abandonFocus()
                     onIdleCallback?.invoke()
@@ -58,6 +61,14 @@ class TextToSpeechManager @Inject constructor(
 
                 @Deprecated("Deprecated in API 21")
                 override fun onError(utteranceId: String?) {
+                    utteranceId?.let { utteranceCallbacks.remove(it)?.invoke(false) }
+                    _isSpeaking.value = false
+                    bluetoothAudioManager.abandonFocus()
+                    onIdleCallback?.invoke()
+                }
+
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    utteranceId?.let { utteranceCallbacks.remove(it)?.invoke(false) }
                     _isSpeaking.value = false
                     bluetoothAudioManager.abandonFocus()
                     onIdleCallback?.invoke()
@@ -68,6 +79,7 @@ class TextToSpeechManager @Inject constructor(
         } else {
             _isReady.value = false
             bluetoothAudioManager.setTtsReady(false)
+            drainPendingCallbacksAsFailed()
         }
     }
 
@@ -85,18 +97,42 @@ class TextToSpeechManager @Inject constructor(
         tts?.setPitch(speechPitch)
     }
 
-    fun speak(text: String, interrupt: Boolean) {
-        if (text.isBlank()) return
+    fun speak(
+        text: String,
+        interrupt: Boolean,
+        utteranceId: String? = null,
+        onDelivery: ((Boolean) -> Unit)? = null
+    ) {
+        if (text.isBlank()) {
+            onDelivery?.invoke(false)
+            return
+        }
         _lastSpokenText.value = text
-        if (!_isReady.value) return
+        if (!_isReady.value || tts == null) {
+            onDelivery?.invoke(false)
+            return
+        }
         bluetoothAudioManager.requestTransientSpeechFocus()
         val queueMode = if (interrupt) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        val params = Bundle()
-        val id = UUID.randomUUID().toString()
-        tts?.speak(text, queueMode, params, id)
+        val id = utteranceId ?: UUID.randomUUID().toString()
+        if (onDelivery != null) {
+            utteranceCallbacks[id] = onDelivery
+        }
+        val result = tts?.speak(text, queueMode, Bundle(), id)
+        if (result == TextToSpeech.ERROR) {
+            utteranceCallbacks.remove(id)?.invoke(false)
+        }
+    }
+
+    private fun drainPendingCallbacksAsFailed() {
+        val keys = utteranceCallbacks.keys.toList()
+        keys.forEach { key ->
+            utteranceCallbacks.remove(key)?.invoke(false)
+        }
     }
 
     fun stop() {
+        drainPendingCallbacksAsFailed()
         tts?.stop()
         _isSpeaking.value = false
         bluetoothAudioManager.abandonFocus()

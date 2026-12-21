@@ -84,9 +84,33 @@ class GuidanceEngine @Inject constructor(
 
     private var latestSettings = AppSettings()
     private var fusionObserverJob: Job? = null
+    @Volatile
+    private var fusionCoordinator: SmartVisionFusionCoordinator? = null
+    private val fusionWatchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var previousSensorState: ConnectionState = ConnectionState.DISCONNECTED
     private var previousBtConnected: Boolean = false
     private var lastAlertSpoken: String = ""
+    private var lastFusionOutageAnnounced: Boolean = false
+    @Volatile
+    private var lastLiveAudioEventId: String? = null
+
+    /**
+     * Silent companion contextual review coordinator. Runs downstream of [SmartVisionFusionCoordinator]
+     * with zero TTS dispatch, zero suppression, and zero steering hooks.
+     */
+    val contextReviewCoordinator = ContextReviewCoordinator(
+        parentScope = fusionWatchdogScope,
+        limitsProvider = { null }, // Uncalibrated live path reports CALIBRATION_REQUIRED until physically measured
+        onEntryRecorded = { entry -> recordContextReviewTrace(entry) }
+    )
+    val contextReviewSnapshot: StateFlow<ContextReviewSnapshot> = contextReviewCoordinator.snapshot
+
+    /**
+     * Debug rollback switch (no UI preference): when true (default), [SmartVisionFusionCoordinator]
+     * is the sole event arbiter for Wi-Fi range hazards. Flip to false to revert to legacy path.
+     */
+    @Volatile
+    var calmFusionArbiterEnabled: Boolean = true
 
     init {
         scope.launch {
@@ -147,8 +171,56 @@ class GuidanceEngine @Inject constructor(
         _sessionState.value = SessionState.STARTING
         audioPriorityManager.setSessionGeneration(gen)
         hazardStateMachine.reset()
+        lastFusionOutageAnnounced = false
+        lastLiveAudioEventId = null
         sensorFusionEngine.currentSessionId = "sess_$gen"
         _isWalkingAssistanceActive.value = true
+        if (mode == OperatingHardwareMode.REAL_HARDWARE_WIFI && calmFusionArbiterEnabled) {
+            contextReviewCoordinator.startSession(gen)
+            val verifiedUnits = latestSettings.calibration.takeIf { it.imuUnitsVerified }?.let {
+                com.smartvision.fusion.ImuUnits(
+                    it.imuAccelScaleToSi.toDouble(),
+                    it.imuGyroScaleToDps.toDouble()
+                )
+            }
+            val coord = SmartVisionFusionCoordinator(
+                scope = fusionWatchdogScope,
+                thresholdsProvider = { latestSettings.distanceThresholdsCm },
+                calibrationProvider = { latestSettings.calibration },
+                imuUnits = verifiedUnits, // Null until physically verified in Calibration Assistant
+                watchdogMs = 250L,
+                onLiveDecision = { d -> handleLiveFusionDecision(gen, d) },
+                onShadowDecision = { d -> recordShadowFusionDecision(gen, d) },
+                onLiveObservation = { d, scan, reqMs, respMs ->
+                    contextReviewCoordinator.enqueue(
+                        sessionGen = gen,
+                        decision = d,
+                        scan = scan,
+                        requestMs = reqMs,
+                        readyMs = respMs,
+                        liveAudioEventId = lastLiveAudioEventId
+                    )
+                }
+            )
+            fusionCoordinator?.stop()
+            fusionCoordinator = coord
+            hardwareConnectionManager.setRawSensorCallback { json, reqMs, respMs ->
+                if (sessionGeneration.get() == gen && _isWalkingAssistanceActive.value) {
+                    coord.onSensors(json, reqMs, respMs)
+                }
+            }
+            sensorFusionEngine.onCalibratedVision = { v ->
+                if (sessionGeneration.get() == gen && _isWalkingAssistanceActive.value) {
+                    coord.onCamera(v)
+                } else if (v == null) {
+                    contextReviewCoordinator.invalidateHistory("CAMERA_DISCONNECTED")
+                }
+            }
+        } else {
+            contextReviewCoordinator.stop()
+            hardwareConnectionManager.setRawSensorCallback(null)
+            sensorFusionEngine.onCalibratedVision = null
+        }
         startAssistanceService()
         sensorFusionEngine.start()
         observeFusionAndConnectivity(gen)
@@ -162,6 +234,12 @@ class GuidanceEngine @Inject constructor(
         val nextGen = sessionGeneration.incrementAndGet()
         audioPriorityManager.setSessionGeneration(nextGen)
         _isWalkingAssistanceActive.value = false
+        hardwareConnectionManager.setRawSensorCallback(null)
+        sensorFusionEngine.onCalibratedVision = null
+        fusionCoordinator?.stop()
+        fusionCoordinator = null
+        contextReviewCoordinator.stop()
+        lastLiveAudioEventId = null
         fusionObserverJob?.cancel()
         fusionObserverJob = null
         hazardStateMachine.invalidateAll()
@@ -290,6 +368,14 @@ class GuidanceEngine @Inject constructor(
             launch {
                 sensorFusionEngine.snapshot.collect { snap ->
                     if (sessionGeneration.get() != sessionGen || !_isWalkingAssistanceActive.value) return@collect
+                    val useFusionArbiter = hardwareConnectionManager.currentMode.value == OperatingHardwareMode.REAL_HARDWARE_WIFI &&
+                        calmFusionArbiterEnabled && fusionCoordinator != null
+                    if (useFusionArbiter) {
+                        // WalkingFusion is the SOLE audio arbiter for Wi-Fi range hazards (prevents duplicate speakers).
+                        // Keep latest visual hazard updated for UI/diagnostics only.
+                        _latestHazard.value = snap.activeHazard
+                        return@collect
+                    }
                     val now = android.os.SystemClock.elapsedRealtime()
                     val tofFresh = snap.tofSummary?.isFresh == true
                     val outcome = hazardStateMachine.evaluate(snap.activeHazard, now, tofFresh)
@@ -387,6 +473,153 @@ class GuidanceEngine @Inject constructor(
             }
         }
     }
+
+    private fun handleLiveFusionDecision(sessionGen: Long, d: com.smartvision.fusion.WalkingFusion.Decision) {
+        if (d.cancelPending) {
+            alertManager.cancelPendingHazards(sessionGen)
+        }
+        if (sessionGeneration.get() != sessionGen || !_isWalkingAssistanceActive.value) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val coord = fusionCoordinator ?: return
+
+        // Announce sustained range loss once per outage with recovery transition
+        if (d.state == com.smartvision.fusion.WalkingFusion.State.UNAVAILABLE) {
+            if (!lastFusionOutageAnnounced) {
+                lastFusionOutageAnnounced = true
+                _sessionState.value = SessionState.DEGRADED
+                alertManager.emitAlert(
+                    dedupKey = "fusion_range_lost_$sessionGen",
+                    message = "Distance assistance unavailable.",
+                    priority = AudioPriority.P1_OBSTACLE_WARNING,
+                    sessionGeneration = sessionGen,
+                    utteranceId = "sv_outage_$sessionGen"
+                )
+            }
+        } else if (d.state != com.smartvision.fusion.WalkingFusion.State.STOPPED &&
+            d.state != com.smartvision.fusion.WalkingFusion.State.WAITING &&
+            lastFusionOutageAnnounced
+        ) {
+            lastFusionOutageAnnounced = false
+            _sessionState.value = SessionState.ACTIVE
+            alertManager.emitAlert(
+                dedupKey = "fusion_range_recovered_$sessionGen",
+                message = "Distance assistance resumed.",
+                priority = AudioPriority.P4_STATUS,
+                sessionGeneration = sessionGen,
+                utteranceId = "sv_recover_$sessionGen"
+            )
+        }
+
+        val alert = d.alert
+        var emitted = false
+        var msg: String? = null
+        var emittedEventId: String? = null
+        if (alert != null) {
+            msg = alert.words()
+            val candidateUtteranceId = "sv_${sessionGen}_${alert.token}"
+            val prio = when (alert.risk) {
+                com.smartvision.fusion.WalkingFusion.Risk.CRITICAL -> AudioPriority.P0_CRITICAL
+                com.smartvision.fusion.WalkingFusion.Risk.WARNING -> AudioPriority.P1_OBSTACLE_WARNING
+                else -> AudioPriority.P4_STATUS
+            }
+            val expiresMs = (alert.expiresMs - now).coerceIn(100L, 4_000L)
+            emitted = alertManager.emitAlert(
+                dedupKey = "wf_${sessionGen}_${alert.token}",
+                message = msg,
+                priority = prio,
+                expiresAfterMs = expiresMs,
+                sessionGeneration = sessionGen,
+                hazardId = "wf_zone_${d.zone}",
+                utteranceId = candidateUtteranceId,
+                validityCheck = {
+                    _isWalkingAssistanceActive.value &&
+                        sessionGeneration.get() == sessionGen &&
+                        coord.canDispatchLive(alert)
+                },
+                onDelivery = { started -> coord.reportLiveDelivery(alert, started) }
+            )
+            if (emitted) {
+                emittedEventId = candidateUtteranceId
+                _lastHazardToTtsDispatchMs.value = (android.os.SystemClock.elapsedRealtime() - now).coerceAtLeast(0L)
+            }
+        }
+        lastLiveAudioEventId = emittedEventId
+
+        decisionTraceBuffer.record(
+            DecisionTraceEntry(
+                sessionId = "sess_$sessionGen",
+                frameId = null,
+                acquisitionId = null,
+                trackId = null,
+                hazardId = if (d.zone >= 0) "wf_zone_${d.zone}" else null,
+                utteranceId = if (emitted && alert != null) "sv_${sessionGen}_${alert.token}" else null,
+                sourceType = "walking_fusion_live",
+                monotonicElapsedMs = now,
+                sourceTimestampMs = now,
+                confidence = null,
+                validityProvenance = d.state.name,
+                associationReason = "motion=${d.motion.name},valid=${d.validZones},cancel=${d.cancelPending}",
+                riskBefore = d.state.name,
+                riskAfter = d.risk.name,
+                suppressionReason = if (alert == null) "arbiter_calm" else if (!emitted) "audio_rejected" else null,
+                queueAgeMs = 0L,
+                outputMessage = if (emitted) msg else null
+            )
+        )
+    }
+
+    private fun recordShadowFusionDecision(sessionGen: Long, d: com.smartvision.fusion.WalkingFusion.Decision) {
+        if (d.alert == null && d.risk == com.smartvision.fusion.WalkingFusion.Risk.NONE) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        decisionTraceBuffer.record(
+            DecisionTraceEntry(
+                sessionId = "sess_$sessionGen",
+                frameId = null,
+                acquisitionId = null,
+                trackId = null,
+                hazardId = if (d.zone >= 0) "wf_shadow_zone_${d.zone}" else null,
+                utteranceId = null, // Shadow NEVER outputs audio
+                sourceType = "walking_fusion_shadow",
+                monotonicElapsedMs = now,
+                sourceTimestampMs = now,
+                confidence = null,
+                validityProvenance = d.state.name,
+                associationReason = "shadow_raw_override=true,motion=${d.motion.name},valid=${d.validZones}",
+                riskBefore = d.state.name,
+                riskAfter = d.risk.name,
+                suppressionReason = "shadow_only_no_audio",
+                queueAgeMs = 0L,
+                outputMessage = d.alert?.words()
+            )
+        )
+    }
+
+    private fun recordContextReviewTrace(entry: ContextReviewEntry) {
+        decisionTraceBuffer.record(
+            DecisionTraceEntry(
+                sessionId = "sess_${sessionGeneration.get()}",
+                frameId = null,
+                acquisitionId = null,
+                trackId = entry.trackId?.toInt(),
+                hazardId = entry.zone?.let { "ctx_zone_$it" },
+                utteranceId = null, // Silent comparison mode NEVER dispatches audio
+                sourceType = "context_review_silent",
+                monotonicElapsedMs = entry.timestampElapsedMs,
+                sourceTimestampMs = entry.timestampElapsedMs,
+                confidence = null,
+                validityProvenance = entry.sourceFreshness,
+                associationReason = "proposal=${entry.proposal},trend=${entry.trend ?: "UNKNOWN"},path=${entry.path ?: "UNKNOWN"},close=${entry.closingMmPerSecond ?: "UNKNOWN"},liveAudio=${entry.liveAudioEventId ?: "none"}",
+                riskBefore = entry.liveBaselineRisk,
+                riskAfter = entry.proposal,
+                suppressionReason = entry.reason,
+                queueAgeMs = entry.queueAgeMs,
+                outputMessage = null
+            )
+        )
+    }
+
+    fun runSyntheticContextCheck(): ContextReviewSnapshot =
+        contextReviewCoordinator.runSyntheticFixtureReplay()
 
     private fun speakVoiceResponse(key: String, msg: String) {
         alertManager.emitAlert(key, msg, AudioPriority.P3_VOICE_RESPONSE)

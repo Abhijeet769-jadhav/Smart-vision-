@@ -74,6 +74,8 @@ class SmartVisionViewModel @Inject constructor(
     val engineeringDiagnostics = hardwareTestManager.engineeringDiagnostics
     val decisionTraceEntries = hardwareTestManager.decisionTraceBuffer.recentEntries
     val shadowFusionEnabled = hardwareTestManager.shadowFusionEnabled
+    val contextReviewSnapshot = hardwareTestManager.contextReviewSnapshot
+    val calibrationAssistantState = hardwareTestManager.calibrationAssistantState
     val recordingSessionPath = hardwareTestManager.recordingSessionPath
     val lastCalibrationMessage = hardwareTestManager.lastCalibrationMessage
     val sessionState = guidanceEngine.sessionState
@@ -134,6 +136,23 @@ class SmartVisionViewModel @Inject constructor(
         hardwareTestManager.recordCurrentSnapshotIfActive()
     }
     fun setShadowFusionEnabled(enabled: Boolean) = hardwareTestManager.setShadowFusionEnabled(enabled)
+    fun runSyntheticContextCheck() { hardwareTestManager.runSyntheticContextCheck() }
+    fun cycleCalibrationReferenceMm() { hardwareTestManager.cycleCalibrationReferenceMm() }
+    fun adjustCameraTofHorizontalOffset(delta: Float) { hardwareTestManager.adjustCameraTofHorizontalOffset(delta) }
+    fun verifyGravityAndUnits() { hardwareTestManager.verifyGravityAndUnits() }
+    fun recordCalibrationTarget(side: String) {
+        hardwareTestManager.recordCalibrationTarget(side, settings.value.calibration.zoneMapping)
+    }
+    fun saveVerifiedCalibration() {
+        val state = hardwareTestManager.calibrationAssistantState.value
+        val verified = com.smartvision.app.hardwarelab.CalibrationAssistant.buildVerifiedCalibration(
+            settings.value.calibration,
+            state
+        ) ?: return
+        viewModelScope.launch {
+            settingsRepository.setCalibration(verified)
+        }
+    }
     fun captureImuBias() { hardwareTestManager.captureImuBias() }
     fun zeroImuReference() { hardwareTestManager.zeroImuReference() }
     fun resetImuCalibration() { hardwareTestManager.resetImuCalibration() }
@@ -157,6 +176,7 @@ class SmartVisionViewModel @Inject constructor(
         }
     }
     fun rollbackCalibration() {
+        hardwareTestManager.resetCalibrationAssistant()
         viewModelScope.launch {
             settingsRepository.setCalibration(com.smartvision.app.core.config.CameraToTofCalibration())
         }

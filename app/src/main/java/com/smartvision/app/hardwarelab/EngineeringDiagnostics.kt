@@ -1,6 +1,7 @@
 package com.smartvision.app.hardwarelab
 
 import com.smartvision.app.domain.models.ImuSample
+import com.smartvision.app.guidance.ContextReviewSnapshot
 import java.io.File
 
 /**
@@ -35,7 +36,11 @@ data class EngineeringDiagnosticsSnapshot(
     val hardwareCaptureTimestampStatus: String = "UNKNOWN (Android elapsedRealtime receive/SOI time only)",
     val rawTofDistancesMm: IntArray?,
     val rawTofValidity: IntArray?,
-    val rawTofReceivedElapsedMs: Long
+    val rawTofReceivedElapsedMs: Long,
+    val contextReview: ContextReviewSnapshot? = null,
+    val androidResponseSequence: Long = 0L,
+    val timestampSource: String = "ANDROID_RECEIVE_ONLY",
+    val sensorHealthSummary: String = "WAITING"
 )
 
 /**

@@ -26,3 +26,5 @@ validation/.venv/
 /SmartVision_Dual/.venv/
 .kotlin/
 hs_err_pid*.log
+**/Hotspot.h
+firmware/**/build/

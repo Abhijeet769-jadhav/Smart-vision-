@@ -61,12 +61,15 @@ class AudioPriorityManager @Inject constructor(
         pruneExpired(nowElapsedMs)
 
         if (nowElapsedMs - event.createdAtElapsedMs > event.expiresAfterMs) {
+            event.onDelivery?.invoke(false)
             return false
         }
         if (event.sessionGeneration != 0L && event.sessionGeneration != activeSessionGeneration) {
+            event.onDelivery?.invoke(false)
             return false
         }
         if (event.validityCheck != null && !event.validityCheck.invoke()) {
+            event.onDelivery?.invoke(false)
             return false
         }
 
@@ -80,6 +83,7 @@ class AudioPriorityManager @Inject constructor(
             else -> baseCooldown
         }
         if (lastAt != null && (nowElapsedMs - lastAt) < effectiveCooldown) {
+            event.onDelivery?.invoke(false)
             return false
         }
 
@@ -91,13 +95,17 @@ class AudioPriorityManager @Inject constructor(
                 }
                 // Do not let routine lower-priority chatter pile up behind urgent speech
                 if (event.priority == AudioPriority.P0_CRITICAL) {
-                    queue.removeAll { it.priority.level >= AudioPriority.P3_VOICE_RESPONSE.level }
+                    val dropped = queue.filter { it.priority.level >= AudioPriority.P3_VOICE_RESPONSE.level }
+                    queue.removeAll(dropped.toSet())
+                    dropped.forEach { it.onDelivery?.invoke(false) }
                 }
                 dispatchImmediately(event, nowElapsedMs)
                 return true
             }
             if (queue.none { it.dedupKey == event.dedupKey }) {
                 queue.add(event)
+            } else {
+                event.onDelivery?.invoke(false)
             }
             return true
         }
@@ -107,14 +115,38 @@ class AudioPriorityManager @Inject constructor(
     }
 
     @Synchronized
+    fun cancelPendingHazards(sessionGeneration: Long = activeSessionGeneration) {
+        val toDrop = queue.filter {
+            it.hazardId != null && (sessionGeneration == 0L || it.sessionGeneration == sessionGeneration)
+        }
+        if (toDrop.isNotEmpty()) {
+            queue.removeAll(toDrop.toSet())
+            toDrop.forEach { it.onDelivery?.invoke(false) }
+        }
+        val active = activeEvent
+        if (active != null && active.hazardId != null &&
+            (sessionGeneration == 0L || active.sessionGeneration == sessionGeneration)
+        ) {
+            activeEvent = null
+            _currentSpokenAlert.value = null
+            ttsManager.stop()
+            active.onDelivery?.invoke(false)
+        }
+    }
+
+    @Synchronized
     fun clearAll() {
+        val dropped = queue.toList()
         queue.clear()
+        dropped.forEach { it.onDelivery?.invoke(false) }
         lastSpokenByKey.clear()
         lastMessageByKey.clear()
         interruptedNavigationEvent = null
+        val prevActive = activeEvent
         activeEvent = null
         _currentSpokenAlert.value = null
         ttsManager.stop()
+        prevActive?.onDelivery?.invoke(false)
     }
 
     @Synchronized
@@ -129,6 +161,8 @@ class AudioPriorityManager @Inject constructor(
             if (sessionOk && validOk) {
                 dispatchImmediately(next, nowElapsedMs)
                 return
+            } else {
+                next.onDelivery?.invoke(false)
             }
         }
 
@@ -140,11 +174,20 @@ class AudioPriorityManager @Inject constructor(
     }
 
     private fun dispatchImmediately(event: GuidanceEvent, nowElapsedMs: Long) {
+        if (event.validityCheck != null && !event.validityCheck.invoke()) {
+            event.onDelivery?.invoke(false)
+            return
+        }
         activeEvent = event
         lastSpokenByKey[event.dedupKey] = nowElapsedMs
         lastMessageByKey[event.dedupKey] = event.message
         _currentSpokenAlert.value = event
-        ttsManager.speak(event.message, interrupt = event.interruptLowerPriority)
+        ttsManager.speak(
+            text = event.message,
+            interrupt = event.interruptLowerPriority,
+            utteranceId = event.utteranceId,
+            onDelivery = event.onDelivery
+        )
     }
 
     private fun pruneExpired(nowElapsedMs: Long) {
@@ -153,6 +196,7 @@ class AudioPriorityManager @Inject constructor(
             val item = it.next()
             if (nowElapsedMs - item.createdAtElapsedMs > item.expiresAfterMs) {
                 it.remove()
+                item.onDelivery?.invoke(false)
             }
         }
     }

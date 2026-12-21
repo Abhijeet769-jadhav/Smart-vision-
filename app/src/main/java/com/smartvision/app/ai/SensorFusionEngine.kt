@@ -66,11 +66,14 @@ class SensorFusionEngine @Inject constructor(
     private var sensorJob: Job? = null
     private var cameraJob: Job? = null
     private var watchdogJob: Job? = null
+    private var cameraSlot: com.smartvision.fusion.LatestCameraFrame<com.smartvision.app.domain.models.CameraFrame>? = null
     private var latestTofFrame: com.smartvision.app.domain.models.TofFrame? = null
     @Volatile
     var shadowFusionEnabled: Boolean = false
     @Volatile
     var currentSessionId: String = "idle"
+    @Volatile
+    var onCalibratedVision: ((com.smartvision.fusion.WalkingFusion.Vision?) -> Unit)? = null
 
     init {
         scope.launch {
@@ -149,118 +152,157 @@ class SensorFusionEngine @Inject constructor(
             }
         }
 
-        cameraJob = scope.launch(aiDispatcher) {
-            hardwareConnectionManager.latestCameraFrame.collectLatest { frame ->
-                if (frame == null) return@collectLatest
+        val slot = com.smartvision.fusion.LatestCameraFrame<com.smartvision.app.domain.models.CameraFrame>(
+            scope = CoroutineScope(SupervisorJob() + aiDispatcher),
+            release = { /* Shared StateFlow bitmap may still be displayed by Preview; never recycle here */ },
+            infer = { frame -> processCameraFrame(frame) }
+        )
+        cameraSlot = slot
 
-                // Adaptive Inference Scheduling: pace inference cadence to protect battery & thermals
-                performanceProfileManager.refresh()
-                val perf = performanceProfileManager.snapshot.value
-                val nowBefore = SystemClock.elapsedRealtime()
-                val minInterval = if ((latestTofSummary?.minDistanceMm ?: Int.MAX_VALUE) < 1200) {
-                    (perf.targetInferenceIntervalMs * 0.7f).toLong().coerceAtLeast(80L)
-                } else {
-                    perf.targetInferenceIntervalMs
+        cameraJob = scope.launch {
+            hardwareConnectionManager.latestCameraFrame.collect { frame ->
+                if (frame != null) {
+                    slot.offer(frame)
                 }
-                if (nowBefore - lastInferenceAtMs < minInterval) {
-                    return@collectLatest
-                }
-                lastInferenceAtMs = nowBefore
-
-                val modelStatus = modelManager.ensureInitialized()
-                val rawDetections = if (modelStatus == AiModelStatus.READY) {
-                    // Use lower threshold (0.22) so ByteTrack Stage 2 can retain occluded low-score tracks
-                    val trackerFloor = minOf(0.22f, latestSettings.detectionConfidenceThreshold)
-                    modelManager.detectFrame(
-                        bitmap = frame.bitmap,
-                        confidenceThreshold = trackerFloor,
-                        horizontalOffsetFraction = latestSettings.calibration.horizontalOffsetFraction
-                    )
-                } else {
-                    emptyList()
-                }
-
-                val trackedDetections = byteTracker.update(rawDetections, frame.timestampElapsedMs)
-                    .filter { it.confidence >= latestSettings.detectionConfidenceThreshold || it.trackId != null }
-
-                lastFrameTimestampMs = frame.timestampElapsedMs
-                val now = SystemClock.elapsedRealtime()
-                val (associated, hazard) = obstacleAnalyzer.associateAndAnalyze(
-                    detections = trackedDetections,
-                    tofSummary = if (hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY) null else latestTofSummary,
-                    imuSample = if (hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY) null else hardwareConnectionManager.sensorData.value.imu,
-                    thresholdsCm = latestSettings.distanceThresholdsCm,
-                    cameraProvenance = frame.provenance,
-                    verbosity = latestSettings.warningVerbosity,
-                    calibration = latestSettings.calibration,
-                    frameTimestampElapsedMs = frame.timestampElapsedMs,
-                    nowElapsedMs = now
-                )
-                latestDetections = associated
-
-                val (shadowDets, shadowNote) = if (shadowFusionEnabled && hardwareConnectionManager.currentMode.value == OperatingHardwareMode.REAL_HARDWARE_WIFI) {
-                    obstacleAnalyzer.evaluateCalibratedShadow(
-                        detections = trackedDetections,
-                        tofFrame = latestTofFrame,
-                        calibration = latestSettings.calibration,
-                        frameTimestampElapsedMs = frame.timestampElapsedMs
-                    )
-                } else {
-                    emptyList<DetectionResult>() to null
-                }
-
-                if (shadowNote != null) {
-                    decisionTraceBuffer.record(
-                        DecisionTraceEntry(
-                            sessionId = currentSessionId,
-                            frameId = frame.sequence,
-                            acquisitionId = latestTofFrame?.sequence,
-                            trackId = hazard?.trackId,
-                            hazardId = hazard?.hazardId,
-                            utteranceId = null,
-                            sourceType = "shadow_fusion",
-                            monotonicElapsedMs = now,
-                            sourceTimestampMs = frame.timestampElapsedMs,
-                            confidence = hazard?.rangeConfidence,
-                            validityProvenance = latestTofFrame?.acquisitionFreshness?.name ?: "NO_TOF",
-                            associationReason = shadowNote,
-                            riskBefore = "NONE",
-                            riskAfter = hazard?.riskLevel?.name ?: "NONE",
-                            suppressionReason = null,
-                            queueAgeMs = null,
-                            outputMessage = null
-                        )
-                    )
-                }
-
-                val diag = modelManager.diagnostics.value
-                _snapshot.value = SensorFusionSnapshot(
-                    detections = associated,
-                    shadowDetections = shadowDets,
-                    shadowComparisonNote = shadowNote,
-                    activeTrackCount = byteTracker.activeTrackCount(),
-                    activeResolution = diag.activeInputSize,
-                    accelerationBackend = diag.accelerationMode,
-                    tofSummary = if (hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY) null else latestTofSummary,
-                    imuSample = if (hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY) null else hardwareConnectionManager.sensorData.value.imu,
-                    activeHazard = hazard,
-                    inferenceLatencyMs = diag.lastInferenceMs,
-                    aiFps = diag.aiFps,
-                    aiModelStatus = diag.status,
-                    degradedReasons = computeDegradedReasons(latestTofSummary, diag.status)
-                )
             }
         }
+    }
+
+    private fun processCameraFrame(frame: com.smartvision.app.domain.models.CameraFrame) {
+        if (!_isRunning.value) return
+        // Adaptive Inference Scheduling: pace inference cadence to protect battery & thermals
+        performanceProfileManager.refresh()
+        val perf = performanceProfileManager.snapshot.value
+        val nowBefore = SystemClock.elapsedRealtime()
+        val minInterval = if ((latestTofSummary?.minDistanceMm ?: Int.MAX_VALUE) < 1200) {
+            (perf.targetInferenceIntervalMs * 0.7f).toLong().coerceAtLeast(80L)
+        } else {
+            perf.targetInferenceIntervalMs
+        }
+        if (nowBefore - lastInferenceAtMs < minInterval) {
+            return
+        }
+        lastInferenceAtMs = nowBefore
+
+        val modelStatus = modelManager.ensureInitialized()
+        val rawDetections = runCatching {
+            if (modelStatus == AiModelStatus.READY) {
+                val trackerFloor = minOf(0.22f, latestSettings.detectionConfidenceThreshold)
+                modelManager.detectFrame(
+                    bitmap = frame.bitmap,
+                    confidenceThreshold = trackerFloor,
+                    horizontalOffsetFraction = latestSettings.calibration.horizontalOffsetFraction
+                )
+            } else {
+                emptyList()
+            }
+        }.getOrElse { emptyList() }
+
+        val trackedDetections = byteTracker.update(rawDetections, frame.timestampElapsedMs)
+            .filter { it.confidence >= latestSettings.detectionConfidenceThreshold || it.trackId != null }
+
+        lastFrameTimestampMs = frame.timestampElapsedMs
+        val now = SystemClock.elapsedRealtime()
+        val phoneOnly = hardwareConnectionManager.currentMode.value == OperatingHardwareMode.PHONE_CAMERA_ONLY
+        val (associated, hazard) = obstacleAnalyzer.associateAndAnalyze(
+            detections = trackedDetections,
+            tofSummary = if (phoneOnly) null else latestTofSummary,
+            imuSample = if (phoneOnly) null else hardwareConnectionManager.sensorData.value.imu,
+            thresholdsCm = latestSettings.distanceThresholdsCm,
+            cameraProvenance = frame.provenance,
+            verbosity = latestSettings.warningVerbosity,
+            calibration = latestSettings.calibration,
+            frameTimestampElapsedMs = frame.timestampElapsedMs,
+            nowElapsedMs = now
+        )
+        latestDetections = associated
+
+        // Forward ONLY a single calibrated unambiguous association to WalkingFusion; otherwise null
+        val calibratedVision = if (!phoneOnly && latestSettings.calibration.calibrationVerified) {
+            val (shadowDets, _) = obstacleAnalyzer.evaluateCalibratedShadow(
+                detections = trackedDetections,
+                tofFrame = latestTofFrame,
+                calibration = latestSettings.calibration,
+                frameTimestampElapsedMs = frame.timestampElapsedMs
+            )
+            val uniqueMatched = shadowDets.filter { it.distanceCertain && it.associatedZones.isNotEmpty() }
+            if (uniqueMatched.size == 1) {
+                val u = uniqueMatched.first()
+                var mask = 0L
+                for (z in u.associatedZones) {
+                    if (z in 0..63) mask = mask or (1L shl z)
+                }
+                if (mask != 0L) {
+                    com.smartvision.fusion.WalkingFusion.Vision(frame.timestampElapsedMs, mask, u.label, true)
+                } else null
+            } else null
+        } else null
+        onCalibratedVision?.invoke(calibratedVision)
+
+        val (shadowDets, shadowNote) = if (shadowFusionEnabled && !phoneOnly) {
+            obstacleAnalyzer.evaluateCalibratedShadow(
+                detections = trackedDetections,
+                tofFrame = latestTofFrame,
+                calibration = latestSettings.calibration,
+                frameTimestampElapsedMs = frame.timestampElapsedMs
+            )
+        } else {
+            emptyList<DetectionResult>() to null
+        }
+
+        if (shadowNote != null) {
+            decisionTraceBuffer.record(
+                DecisionTraceEntry(
+                    sessionId = currentSessionId,
+                    frameId = frame.sequence,
+                    acquisitionId = latestTofFrame?.sequence,
+                    trackId = hazard?.trackId,
+                    hazardId = hazard?.hazardId,
+                    utteranceId = null,
+                    sourceType = "shadow_fusion",
+                    monotonicElapsedMs = now,
+                    sourceTimestampMs = frame.timestampElapsedMs,
+                    confidence = hazard?.rangeConfidence,
+                    validityProvenance = latestTofFrame?.acquisitionFreshness?.name ?: "NO_TOF",
+                    associationReason = shadowNote,
+                    riskBefore = "NONE",
+                    riskAfter = hazard?.riskLevel?.name ?: "NONE",
+                    suppressionReason = null,
+                    queueAgeMs = null,
+                    outputMessage = null
+                )
+            )
+        }
+
+        val diag = modelManager.diagnostics.value
+        _snapshot.value = SensorFusionSnapshot(
+            detections = associated,
+            shadowDetections = shadowDets,
+            shadowComparisonNote = shadowNote,
+            activeTrackCount = byteTracker.activeTrackCount(),
+            activeResolution = diag.activeInputSize,
+            accelerationBackend = diag.accelerationMode,
+            tofSummary = if (phoneOnly) null else latestTofSummary,
+            imuSample = if (phoneOnly) null else hardwareConnectionManager.sensorData.value.imu,
+            activeHazard = hazard,
+            inferenceLatencyMs = diag.lastInferenceMs,
+            aiFps = diag.aiFps,
+            aiModelStatus = diag.status,
+            degradedReasons = computeDegradedReasons(latestTofSummary, diag.status)
+        )
     }
 
     fun stop() {
         _isRunning.value = false
         sensorJob?.cancel()
         cameraJob?.cancel()
+        cameraSlot?.stop()
+        cameraSlot = null
         watchdogJob?.cancel()
         sensorJob = null
         cameraJob = null
         watchdogJob = null
+        onCalibratedVision = null
         latestDetections = emptyList()
         latestTofFrame = null
         latestTofSummary = null

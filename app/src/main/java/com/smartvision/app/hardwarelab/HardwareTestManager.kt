@@ -55,6 +55,73 @@ class HardwareTestManager @Inject constructor(
     private val _lastCalibrationMessage = MutableStateFlow<String?>(null)
     val lastCalibrationMessage: StateFlow<String?> = _lastCalibrationMessage.asStateFlow()
 
+    val contextReviewSnapshot: StateFlow<com.smartvision.app.guidance.ContextReviewSnapshot> =
+        guidanceEngine.contextReviewSnapshot
+
+    private val _calibrationAssistantState = MutableStateFlow(CalibrationAssistantState())
+    val calibrationAssistantState: StateFlow<CalibrationAssistantState> = _calibrationAssistantState.asStateFlow()
+
+    fun runSyntheticContextCheck() = guidanceEngine.runSyntheticContextCheck()
+
+    fun cycleCalibrationReferenceMm() {
+        val cur = _calibrationAssistantState.value.referenceDistanceMm
+        val presets = CalibrationAssistantState.REFERENCE_PRESETS_MM
+        val next = presets[(presets.indexOf(cur) + 1) % presets.size]
+        _calibrationAssistantState.value = _calibrationAssistantState.value.copy(referenceDistanceMm = next)
+    }
+
+    fun adjustCameraTofHorizontalOffset(delta: Float) {
+        val cur = _calibrationAssistantState.value
+        val next = (cur.horizontalOffsetFraction + delta).coerceIn(-0.25f, 0.25f)
+        _calibrationAssistantState.value = cur.copy(horizontalOffsetFraction = next)
+    }
+
+    fun verifyGravityAndUnits(): GravityCheckResult {
+        val (ax, ay, az) = hardwareConnectionManager.rawAccelSnapshot()
+        val result = CalibrationAssistant.evaluateGravity(ax, ay, az)
+        val cur = _calibrationAssistantState.value
+        _calibrationAssistantState.value = cur.copy(
+            imuUnitsVerified = result.accepted,
+            detectedAccelScaleToSi = result.accelScaleToSi,
+            detectedUnitLabel = result.unitLabel,
+            gravityAxisLabel = result.dominantAxis,
+            gravityCheckMessage = result.message,
+            statusMessage = if (result.accepted) {
+                "Gravity verified (${result.unitLabel}). Record L/C/R targets."
+            } else {
+                "Gravity check failed — calibration remains UNVERIFIED."
+            }
+        )
+        return result
+    }
+
+    fun recordCalibrationTarget(side: String, mapping: com.smartvision.app.core.config.TofZoneMappingConfig): TargetMeasurement? {
+        val cur = _calibrationAssistantState.value
+        val raw = hardwareConnectionManager.captureEngineeringDiagnostics().rawTofDistancesMm
+        val m = CalibrationAssistant.recordTargetMeasurement(side, cur.referenceDistanceMm, raw, mapping)
+        if (m == null) {
+            _calibrationAssistantState.value = cur.copy(
+                statusMessage = "No valid ToF zones in $side at ${cur.referenceDistanceMm} mm."
+            )
+            return null
+        }
+        val updated = cur.measurements + (side to m)
+        val residual = CalibrationAssistant.computeMeanAbsResidualMm(updated)
+        val next = cur.copy(
+            measurements = updated,
+            meanAbsResidualMm = residual
+        )
+        _calibrationAssistantState.value = next.copy(
+            statusMessage = "Recorded $side=${m.measuredMm} mm (err=${m.errorMm} mm, ${m.validZonesInSide} zones). " +
+                if (next.canMarkVerified) "Ready to Save Verified Calibration." else "Continue checking remaining sides."
+        )
+        return m
+    }
+
+    fun resetCalibrationAssistant() {
+        _calibrationAssistantState.value = CalibrationAssistantState()
+    }
+
     fun setShadowFusionEnabled(enabled: Boolean) {
         _shadowFusionEnabled.value = enabled
         sensorFusionEngine.shadowFusionEnabled = enabled
@@ -140,7 +207,8 @@ class HardwareTestManager @Inject constructor(
             hazardDistanceMm = hazard?.distanceMm,
             hazardDistanceReliable = hazard?.distanceReliable ?: false,
             hazardSpokenMessage = hazard?.spokenMessage,
-            lastHazardToTtsDispatchMs = guidanceEngine.lastHazardToTtsDispatchMs.value
+            lastHazardToTtsDispatchMs = guidanceEngine.lastHazardToTtsDispatchMs.value,
+            contextReview = guidanceEngine.contextReviewSnapshot.value
         ).also {
             _engineeringDiagnostics.value = it
         }

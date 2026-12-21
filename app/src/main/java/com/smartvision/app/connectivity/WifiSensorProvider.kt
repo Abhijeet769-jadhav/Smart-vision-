@@ -84,6 +84,7 @@ class WifiSensorProvider @Inject constructor(
     @Volatile
     private var activeCall: Call? = null
     private val pollSequence = AtomicLong(1)
+    private val androidResponseSeq = AtomicLong(0L)
     private val startedElapsedMs = SystemClock.elapsedRealtime()
     private val recentImuSamples = java.util.ArrayDeque<ImuSample>()
 
@@ -140,7 +141,61 @@ class WifiSensorProvider @Inject constructor(
     @Volatile
     var lastRawTofReceivedElapsedMs: Long = 0L
         private set
+    @Volatile
+    var lastRequestElapsedMs: Long = 0L
+        private set
+    @Volatile
+    var lastResponseElapsedMs: Long = 0L
+        private set
+    @Volatile
+    var timestampSource: String = "ANDROID_RECEIVE_ONLY"
+        private set
+    @Volatile
+    var sensorHealthSummary: String = "WAITING"
+        private set
+    @Volatile
+    var lastRawAccelX: Float? = null
+        private set
+    @Volatile
+    var lastRawAccelY: Float? = null
+        private set
+    @Volatile
+    var lastRawAccelZ: Float? = null
+        private set
+    @Volatile
+    var lastRawAccelMagnitude: Float? = null
+        private set
+    @Volatile
+    var lastImuGravityAxis: String = "UNKNOWN"
+        private set
+    @Volatile
+    private var verifiedImuUnits: Boolean = false
+    @Volatile
+    private var verifiedAccelScaleToSi: Float = GRAVITY_MPS2
+    @Volatile
+    private var verifiedGyroScaleToDps: Float = 1.0f
     private var wasInErrorState: Boolean = false
+
+    fun androidResponseSequence(): Long = androidResponseSeq.get()
+
+    fun configureVerifiedImuUnits(accelToSi: Float, gyroToDps: Float, verified: Boolean) {
+        if (verified && accelToSi.isFinite() && accelToSi > 0f && gyroToDps.isFinite() && gyroToDps > 0f) {
+            verifiedImuUnits = true
+            verifiedAccelScaleToSi = accelToSi
+            verifiedGyroScaleToDps = gyroToDps
+        } else {
+            verifiedImuUnits = false
+            verifiedAccelScaleToSi = GRAVITY_MPS2
+            verifiedGyroScaleToDps = 1.0f
+        }
+    }
+
+    @Volatile
+    private var rawSensorCallback: ((JSONObject, Long, Long) -> Unit)? = null
+
+    fun setRawSensorCallback(cb: ((JSONObject, Long, Long) -> Unit)?) {
+        rawSensorCallback = cb
+    }
 
     fun currentSensorFreshnessMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long? {
         val last = lastSuccessElapsedMs
@@ -293,6 +348,7 @@ class WifiSensorProvider @Inject constructor(
             var consecutiveErrors = 0
             while (isActive) {
                 val t0 = SystemClock.elapsedRealtime()
+                lastRequestElapsedMs = t0
                 val result = runCatching {
                     val client = getSharedClient()
                     val call = client.newCall(Request.Builder().url(endpoint).build())
@@ -307,7 +363,16 @@ class WifiSensorProvider @Inject constructor(
                             error("Unexpected Content-Type: $contentType")
                         }
                         val body = resp.body?.string() ?: error("Empty telemetry body")
-                        parseSensorJson(body, SystemClock.elapsedRealtime())
+                        val responseMs = SystemClock.elapsedRealtime()
+                        lastResponseElapsedMs = responseMs
+                        androidResponseSeq.incrementAndGet()
+                        // Dispatch directly to single-flight fusion arbiter BEFORE UI/camera/YOLO observers
+                        runCatching {
+                            rawSensorCallback?.invoke(JSONObject(body), t0, responseMs)
+                        }.onFailure { cbErr ->
+                            Log.w(TAG, "Raw sensor callback error: ${cbErr.message}")
+                        }
+                        parseSensorJson(body, responseMs)
                     }
                 }
                 result.onSuccess {
@@ -325,6 +390,14 @@ class WifiSensorProvider @Inject constructor(
                     consecutiveErrors++
                     consecutivePollErrors = consecutiveErrors
                     _lastError.value = "Telemetry error ($endpoint): ${err.message ?: "unreachable"}"
+                    sensorHealthSummary = evaluateHealthSummary(
+                        consecutiveErrors = consecutiveErrors,
+                        responseAgeMs = currentSensorFreshnessMs(SystemClock.elapsedRealtime()),
+                        validZones = 0,
+                        imuValid = false,
+                        gravityErrorMps2 = null,
+                        crossSensorOk = false
+                    )
                     Log.w(TAG, _lastError.value ?: "Telemetry error")
                     if (consecutiveErrors >= 4) {
                         wasInErrorState = true
@@ -362,8 +435,18 @@ class WifiSensorProvider @Inject constructor(
 
     internal fun parseSensorJson(rawJson: String, nowElapsedMs: Long) {
         val root = JSONObject(rawJson)
-        val seq = if (root.has("sequence")) root.optLong("sequence") else pollSequence.getAndIncrement()
-        val ts = if (root.has("timestamp_ms")) root.optLong("timestamp_ms") else (nowElapsedMs - startedElapsedMs).coerceAtLeast(1L)
+        val hasV2 = root.optInt("sv_version", 0) == 2
+        timestampSource = if (hasV2 && root.has("tof_age_ms")) "FIRMWARE_V2" else "ANDROID_RECEIVE_ONLY"
+        val seq = when {
+            root.has("tof_sequence") -> root.optLong("tof_sequence")
+            root.has("sequence") -> root.optLong("sequence")
+            else -> pollSequence.getAndIncrement()
+        }
+        val ts = when {
+            root.has("tof_read_ms") -> root.optLong("tof_read_ms")
+            root.has("timestamp_ms") -> root.optLong("timestamp_ms")
+            else -> (nowElapsedMs - startedElapsedMs).coerceAtLeast(1L)
+        }
 
         rateSamples++
         val windowElapsed = nowElapsedMs - rateWindowStartMs
@@ -381,8 +464,10 @@ class WifiSensorProvider @Inject constructor(
             identicalPayloadCount = 0
         }
 
-        val hasFirmwareSeq = root.has("sequence")
-        val hasFirmwareTs = root.has("timestamp_ms")
+        // Only evaluate stagnant counter when firmware provides explicit acquisition sequence/timestamp.
+        // Fixed legacy firmware omits both -> NEVER classify identical stationary readings as frozen!
+        val hasFirmwareSeq = root.has("tof_sequence") || root.has("sequence")
+        val hasFirmwareTs = root.has("tof_read_ms") || root.has("timestamp_ms")
         var rebootDetected = false
         var duplicateAcquisition = false
 
@@ -439,7 +524,10 @@ class WifiSensorProvider @Inject constructor(
             root.has("distanceZones") -> root.optJSONArray("distanceZones")
             else -> root.optJSONObject("tof")?.optJSONArray("distance_mm")
         }
-        val tofValidityArr = root.optJSONObject("tof")?.optJSONArray("validity")
+        val tofValidityArr = when {
+            root.has("target_status") -> root.optJSONArray("target_status")
+            else -> root.optJSONObject("tof")?.optJSONArray("validity")
+        }
         val explicitTofReady = if (root.has("tofReady")) root.optBoolean("tofReady", false) else null
 
         val tofFrame = parseTofArray(
@@ -472,7 +560,21 @@ class WifiSensorProvider @Inject constructor(
         }
 
         val camActive = if (root.has("cameraReady")) root.optBoolean("cameraReady", true) else true
-        val tofWorking = tofFrame != null && (0 until 64).any { tofFrame.isZoneValid(it) }
+        val validZoneCount = tofFrame?.let { tf -> (0 until 64).count { tf.isZoneValid(it) } } ?: 0
+        val tofWorking = validZoneCount > 0
+        val gravityErrMps2 = imuSample?.let {
+            val mag = sqrt(it.accelX * it.accelX + it.accelY * it.accelY + it.accelZ * it.accelZ)
+            if (mag.isFinite()) abs(mag - GRAVITY_MPS2) else null
+        }
+        val crossSensorOk = tofWorking && imuSample != null && (gravityErrMps2 == null || gravityErrMps2 < 3.5f)
+        sensorHealthSummary = evaluateHealthSummary(
+            consecutiveErrors = consecutivePollErrors,
+            responseAgeMs = 0L,
+            validZones = validZoneCount,
+            imuValid = imuSample != null,
+            gravityErrorMps2 = gravityErrMps2,
+            crossSensorOk = crossSensorOk
+        )
 
         val telemetry = DeviceTelemetry(
             sequence = seq,
@@ -620,11 +722,33 @@ class WifiSensorProvider @Inject constructor(
         var finalAx = fx
         var finalAy = fy
         var finalAz = fz
-        val mag = sqrt(finalAx * finalAx + finalAy * finalAy + finalAz * finalAz)
-        if (mag in 0.4f..3.5f) {
-            finalAx *= GRAVITY_MPS2
-            finalAy *= GRAVITY_MPS2
-            finalAz *= GRAVITY_MPS2
+        lastRawAccelX = fx
+        lastRawAccelY = fy
+        lastRawAccelZ = fz
+        val rawMag = sqrt(fx * fx + fy * fy + fz * fz)
+        lastRawAccelMagnitude = if (rawMag.isFinite()) rawMag else null
+        lastImuGravityAxis = detectGravityAxis(fx, fy, fz)
+
+        val finalGx: Float
+        val finalGy: Float
+        val finalGz: Float
+        if (verifiedImuUnits) {
+            finalAx = fx * verifiedAccelScaleToSi
+            finalAy = fy * verifiedAccelScaleToSi
+            finalAz = fz * verifiedAccelScaleToSi
+            finalGx = rgx * verifiedGyroScaleToDps
+            finalGy = rgy * verifiedGyroScaleToDps
+            finalGz = rgz * verifiedGyroScaleToDps
+        } else {
+            // Heuristic conversion only for unverified legacy display; IMU stays unverified in fusion.
+            if (rawMag in 0.4f..3.5f) {
+                finalAx *= GRAVITY_MPS2
+                finalAy *= GRAVITY_MPS2
+                finalAz *= GRAVITY_MPS2
+            }
+            finalGx = rgx
+            finalGy = rgy
+            finalGz = rgz
         }
 
         return ImuSample(
@@ -634,9 +758,9 @@ class WifiSensorProvider @Inject constructor(
             accelX = finalAx,
             accelY = finalAy,
             accelZ = finalAz,
-            gyroX = rgx,
-            gyroY = rgy,
-            gyroZ = rgz,
+            gyroX = finalGx,
+            gyroY = finalGy,
+            gyroZ = finalGz,
             sensorStatus = SensorHealthStatus.OK,
             provenance = DataProvenance.REAL_HARDWARE
         )
@@ -659,6 +783,46 @@ class WifiSensorProvider @Inject constructor(
     private fun updateState(state: ConnectionState) {
         _connectionState.value = state
         _sensorData.update { it.copy(connectionState = state) }
+    }
+
+    private fun detectGravityAxis(x: Float, y: Float, z: Float): String {
+        val ax = abs(x); val ay = abs(y); val az = abs(z)
+        return when {
+            !ax.isFinite() || !ay.isFinite() || !az.isFinite() -> "UNKNOWN"
+            ax >= ay && ax >= az -> if (x >= 0f) "+X (${"%.2f".format(ax)})" else "-X (${"%.2f".format(ax)})"
+            ay >= ax && ay >= az -> if (y >= 0f) "+Y (${"%.2f".format(ay)})" else "-Y (${"%.2f".format(ay)})"
+            else -> if (z >= 0f) "+Z (${"%.2f".format(az)})" else "-Z (${"%.2f".format(az)})"
+        }
+    }
+
+    internal fun evaluateHealthSummary(
+        consecutiveErrors: Int,
+        responseAgeMs: Long?,
+        validZones: Int,
+        imuValid: Boolean,
+        gravityErrorMps2: Float?,
+        crossSensorOk: Boolean
+    ): String {
+        val issues = mutableListOf<String>()
+        if (consecutiveErrors > 0) issues.add("net_err=$consecutiveErrors")
+        if (responseAgeMs != null && responseAgeMs >= 2_000L) issues.add("age=${responseAgeMs}ms")
+        if (validZones == 0) issues.add("tof_no_valid_zones")
+        if (!imuValid) issues.add("imu_invalid")
+        if (gravityErrorMps2 != null && gravityErrorMps2 > 3.5f) {
+            issues.add("imu_gravity_err=${"%.2f".format(gravityErrorMps2)}")
+        }
+        val state = when {
+            consecutiveErrors >= 4 -> "ERROR"
+            consecutiveErrors >= 2 || (responseAgeMs != null && responseAgeMs >= 2_000L) -> "DEGRADED_LINK"
+            validZones == 0 && !imuValid -> "SENSORS_INVALID"
+            !crossSensorOk -> "PARTIAL"
+            else -> "HEALTHY"
+        }
+        return if (issues.isEmpty()) {
+            "$state (tof=$validZones/64, imu=OK, src=$timestampSource)"
+        } else {
+            "$state (${issues.joinToString(",")}; src=$timestampSource)"
+        }
     }
 
     companion object {

@@ -52,6 +52,8 @@ class DiagnosticReportExporter @Inject constructor(
             appendLine()
             appendLine("=== ENGINEERING DIAGNOSTICS ===")
             appendLine("Clock Domain: ${d.hardwareCaptureTimestampStatus}")
+            appendLine("Timestamp Source: ${d.timestampSource} | Android Response Seq: ${d.androidResponseSequence}")
+            appendLine("Sensor Health: ${d.sensorHealthSummary}")
             appendLine("Selected Network: ${d.selectedNetworkInfo}")
             appendLine("Sensor Response Age: ${d.sensorFreshnessMs?.let { "$it ms" } ?: "Unknown"}")
             appendLine("Sensor HTTP Latency: ${d.sensorHttpLatencyMs} ms")
@@ -65,6 +67,21 @@ class DiagnosticReportExporter @Inject constructor(
             appendLine("Raw ToF Received (elapsedRealtime): ${if (d.rawTofReceivedElapsedMs > 0L) "${d.rawTofReceivedElapsedMs} ms" else "Unknown"}")
             appendLine("Raw ToF Distances (mm): ${d.rawTofDistancesMm?.joinToString(",") ?: "Unavailable"}")
             appendLine("Raw ToF Validity Flags: ${d.rawTofValidity?.joinToString(",") ?: "Unavailable"}")
+            d.contextReview?.let { cr ->
+                appendLine()
+                appendLine("=== CONTEXT REVIEW (SILENT COMPARISON) ===")
+                appendLine("Mode: ${cr.mode} | Status: ${cr.status} | Confidence: ${cr.confidenceLevel} | TimestampSource: ${cr.timestampSource} | AndroidSeq: ${cr.androidResponseSequence} | SyntheticReplay: ${cr.isSyntheticReplay}")
+                appendLine("Calibration Verified: ${cr.calibrationVerified}")
+                if (cr.missingFields.isNotEmpty()) {
+                    appendLine("Missing Calibration Fields: ${cr.missingFields.joinToString(", ")}")
+                }
+                appendLine("Proposal: ${cr.proposal} | Reason: ${cr.reason}")
+                appendLine("Track: ${cr.trackId ?: "none"} | Zone: ${cr.zone ?: "none"} | Samples: ${cr.samples ?: "none"}")
+                appendLine("Trend: ${cr.trend ?: "UNKNOWN"} | Path: ${cr.path ?: "UNKNOWN"} | Closing Speed: ${cr.closingSpeedDisplay()}")
+                appendLine("Source Freshness: ${cr.sourceFreshness} | Live Baseline Risk: ${cr.liveBaselineRisk} | Live Audio ID: ${cr.liveAudioEventId ?: "none"}")
+                appendLine("Queue Drops: ${cr.queueDrops} | Queue Age: ${cr.queueAgeMs} ms | Processing: ${cr.processingMs} ms | Episodes: ${cr.episodeCount}")
+                cr.syntheticCheckSummary?.let { appendLine("Synthetic Fixture Check: $it") }
+            }
         }
         appendLine()
         appendLine("=== KNOWN LIMITATIONS ===")
@@ -82,7 +99,11 @@ class DiagnosticReportExporter @Inject constructor(
         report.engineeringDiagnostics?.let { d ->
             val rawDist = d.rawTofDistancesMm?.joinToString(" ") ?: "Unavailable"
             val rawVal = d.rawTofValidity?.joinToString(" ") ?: "Unavailable"
-            val summary = "net=${d.selectedNetworkInfo};sensorAgeMs=${d.sensorFreshnessMs ?: "unknown"};httpMs=${d.sensorHttpLatencyMs};err=${d.consecutiveSensorErrors};rec=${d.totalWifiRecoveries};identical=${d.identicalSensorPayloadCount};camAgeMs=${d.cameraFrameAgeMs ?: "unknown"};decodeMs=${d.cameraDecodeLatencyMs};camRetry=${d.cameraRetryCount};infMs=${d.inferenceLatencyMs};aiFps=${"%.1f".format(d.aiFps)};ttsDispatchMs=${d.lastHazardToTtsDispatchMs};hazard=${d.hazardRiskLevel}/${d.hazardDirection}/${d.hazardDistanceMm ?: "none"}/reliable=${d.hazardDistanceReliable};hwTs=${d.hardwareCaptureTimestampStatus};rawTof=[$rawDist];rawVal=[$rawVal]"
+            val cr = d.contextReview
+            val ctxPart = cr?.let {
+                ";ctx=${it.status}/${it.proposal}/${it.reason}/trend=${it.trend ?: "UNKNOWN"}/path=${it.path ?: "UNKNOWN"}/close=${it.closingMmPerSecond?.takeIf { v -> v.isFinite() } ?: "UNKNOWN"}/drops=${it.queueDrops}/syn=${it.isSyntheticReplay}"
+            } ?: ""
+            val summary = "net=${d.selectedNetworkInfo};sensorAgeMs=${d.sensorFreshnessMs ?: "unknown"};httpMs=${d.sensorHttpLatencyMs};err=${d.consecutiveSensorErrors};rec=${d.totalWifiRecoveries};identical=${d.identicalSensorPayloadCount};camAgeMs=${d.cameraFrameAgeMs ?: "unknown"};decodeMs=${d.cameraDecodeLatencyMs};camRetry=${d.cameraRetryCount};infMs=${d.inferenceLatencyMs};aiFps=${"%.1f".format(d.aiFps)};ttsDispatchMs=${d.lastHazardToTtsDispatchMs};hazard=${d.hazardRiskLevel}/${d.hazardDirection}/${d.hazardDistanceMm ?: "none"}/reliable=${d.hazardDistanceReliable};hwTs=${d.hardwareCaptureTimestampStatus};rawTof=[$rawDist];rawVal=[$rawVal]$ctxPart"
                 .replace("\"", "\"\"")
             appendLine(
                 "\"${report.generatedAtIso}\",\"${report.testModeLabel}\",\"Engineering Diagnostics\",\"Recorded\",${d.inferenceLatencyMs},\"$summary\""
@@ -117,6 +138,9 @@ class DiagnosticReportExporter @Inject constructor(
                 JSONObject().apply {
                     put("captured_at_elapsed_ms", d.capturedAtElapsedMs)
                     put("hw_capture_timestamp_status", d.hardwareCaptureTimestampStatus)
+                    put("timestamp_source", d.timestampSource)
+                    put("android_response_sequence", d.androidResponseSequence)
+                    put("sensor_health_summary", d.sensorHealthSummary)
                     put("selected_network", d.selectedNetworkInfo)
                     put("sensor_response_age_ms", d.sensorFreshnessMs ?: JSONObject.NULL)
                     put("sensor_http_latency_ms", d.sensorHttpLatencyMs)
@@ -142,6 +166,57 @@ class DiagnosticReportExporter @Inject constructor(
                     put("raw_tof_received_elapsed_ms", if (d.rawTofReceivedElapsedMs > 0L) d.rawTofReceivedElapsedMs else JSONObject.NULL)
                     put("raw_tof_distances_mm", d.rawTofDistancesMm?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
                     put("raw_tof_validity", d.rawTofValidity?.let { JSONArray(it.toList()) } ?: JSONObject.NULL)
+                    d.contextReview?.let { cr ->
+                        put(
+                            "context_review",
+                            JSONObject().apply {
+                                put("mode", cr.mode)
+                                put("status", cr.status)
+                                put("confidence_level", cr.confidenceLevel)
+                                put("timestamp_source", cr.timestampSource)
+                                put("android_response_sequence", cr.androidResponseSequence)
+                                put("calibration_verified", cr.calibrationVerified)
+                                put("missing_fields", JSONArray(cr.missingFields))
+                                put("proposal", cr.proposal)
+                                put("reason", cr.reason)
+                                put("track_id", cr.trackId ?: JSONObject.NULL)
+                                put("zone", cr.zone ?: JSONObject.NULL)
+                                put("samples", cr.samples ?: JSONObject.NULL)
+                                put("trend", cr.trend ?: JSONObject.NULL)
+                                put("path", cr.path ?: JSONObject.NULL)
+                                // Strictly serialize NaN / Infinity as JSON null
+                                val speed = cr.closingMmPerSecond
+                                put("closing_mm_per_second", if (speed != null && speed.isFinite()) speed else JSONObject.NULL)
+                                put("source_freshness", cr.sourceFreshness)
+                                put("live_baseline_risk", cr.liveBaselineRisk)
+                                put("live_audio_event_id", cr.liveAudioEventId ?: JSONObject.NULL)
+                                put("queue_drops", cr.queueDrops)
+                                put("queue_age_ms", cr.queueAgeMs)
+                                put("processing_ms", cr.processingMs)
+                                put("episode_count", cr.episodeCount)
+                                put("is_synthetic_replay", cr.isSyntheticReplay)
+                                put("last_error", cr.lastError ?: JSONObject.NULL)
+                                put("synthetic_check_summary", cr.syntheticCheckSummary ?: JSONObject.NULL)
+                                val findingsArr = JSONArray()
+                                cr.findings.forEach { f ->
+                                    findingsArr.put(
+                                        JSONObject().apply {
+                                            put("track_id", f.trackId)
+                                            put("zone", f.zone)
+                                            put("samples", f.samples)
+                                            put("trend", f.trend)
+                                            put("path", f.path)
+                                            put("action", f.action)
+                                            put("reason", f.reason)
+                                            val fs = f.closingMmPerSecond
+                                            put("closing_mm_per_second", if (fs != null && fs.isFinite()) fs else JSONObject.NULL)
+                                        }
+                                    )
+                                }
+                                put("findings", findingsArr)
+                            }
+                        )
+                    } ?: put("context_review", JSONObject.NULL)
                 }
             )
         }

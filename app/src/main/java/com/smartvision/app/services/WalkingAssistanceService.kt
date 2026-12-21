@@ -52,6 +52,12 @@ class WalkingAssistanceService : Service() {
         return START_STICKY
     }
 
+    override fun onDestroy() {
+        // Idempotent cleanup if Android destroys the service directly
+        guidanceEngine.stopWalkingAssistance(fromService = true)
+        super.onDestroy()
+    }
+
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

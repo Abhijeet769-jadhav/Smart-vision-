@@ -66,6 +66,12 @@ class HardwareConnectionManager @Inject constructor(
                 latestSettings = s
                 wifiSensorProvider.setHost(s.esp32Host)
                 wifiSensorProvider.setMadgwickBeta(s.calibration.madgwickBeta)
+                wifiSensorProvider.setImuAxisRemap(s.calibration.imuAxisRemap)
+                wifiSensorProvider.configureVerifiedImuUnits(
+                    accelToSi = s.calibration.imuAccelScaleToSi,
+                    gyroToDps = s.calibration.imuGyroScaleToDps,
+                    verified = s.calibration.imuUnitsVerified
+                )
                 _currentMode.value = s.hardwareMode
                 if (previousMode != s.hardwareMode) {
                     stopAllStreams()
@@ -174,8 +180,30 @@ class HardwareConnectionManager @Inject constructor(
         wifiSensorProvider.setImuAxisRemap(remap)
     }
 
+    fun setRawSensorCallback(cb: ((org.json.JSONObject, Long, Long) -> Unit)?) {
+        wifiSensorProvider.setRawSensorCallback(cb)
+    }
+
+    fun rawAccelSnapshot(): Triple<Float?, Float?, Float?> = Triple(
+        wifiSensorProvider.lastRawAccelX,
+        wifiSensorProvider.lastRawAccelY,
+        wifiSensorProvider.lastRawAccelZ
+    )
+
+    fun rawAccelMagnitude(): Float? = wifiSensorProvider.lastRawAccelMagnitude
+    fun imuGravityAxis(): String = wifiSensorProvider.lastImuGravityAxis
+    fun androidResponseSequence(): Long = wifiSensorProvider.androidResponseSequence()
+    fun timestampSource(): String = wifiSensorProvider.timestampSource
+    fun sensorHealthSummary(): String = wifiSensorProvider.sensorHealthSummary
+
     fun captureEngineeringDiagnostics(): com.smartvision.app.hardwarelab.EngineeringDiagnosticsSnapshot {
         val now = android.os.SystemClock.elapsedRealtime()
+        val tsSource = wifiSensorProvider.timestampSource
+        val hwStatus = if (tsSource == "FIRMWARE_V2") {
+            "FIRMWARE_V2 (boot_id/age_ms present; exposure time unknown)"
+        } else {
+            "ANDROID_RECEIVE_ONLY (fixed legacy firmware; no hardware timestamps)"
+        }
         return com.smartvision.app.hardwarelab.EngineeringDiagnosticsSnapshot(
             capturedAtElapsedMs = now,
             selectedNetworkInfo = wifiSensorProvider.selectedNetworkInfo,
@@ -187,9 +215,13 @@ class HardwareConnectionManager @Inject constructor(
             cameraFrameAgeMs = wifiCameraManager.currentFrameAgeMs(now),
             cameraDecodeLatencyMs = wifiCameraManager.lastDecodeLatencyMs,
             cameraRetryCount = wifiCameraManager.streamRetryCount,
+            hardwareCaptureTimestampStatus = hwStatus,
             rawTofDistancesMm = wifiSensorProvider.lastRawTofDistancesMm?.copyOf(),
             rawTofValidity = wifiSensorProvider.lastRawTofValidity?.copyOf(),
-            rawTofReceivedElapsedMs = wifiSensorProvider.lastRawTofReceivedElapsedMs
+            rawTofReceivedElapsedMs = wifiSensorProvider.lastRawTofReceivedElapsedMs,
+            androidResponseSequence = wifiSensorProvider.androidResponseSequence(),
+            timestampSource = tsSource,
+            sensorHealthSummary = wifiSensorProvider.sensorHealthSummary
         )
     }
 

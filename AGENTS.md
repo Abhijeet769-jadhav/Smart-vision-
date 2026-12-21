@@ -22,10 +22,17 @@ Read the appropriate documents from `context/` before changing the related syste
 The context pack is an engineering guide, not authoritative proof of the current checkout or flashed hardware. Inspect the code, firmware and current git state. Treat the supplied audit and parameter inventory as dated snapshots. Mark facts as reported, code-inspected, proposed, or verified on physical hardware. Never invent sensor measurements, firmware fields, calibration values or test outcomes. Update current state, decision history and risk register when material changes are made.
 
 ## Confirmed SmartVision Architecture and Constraints
-- The OV3660 camera, VL53L5CX ToF and IMU data are all sent from the XIAO ESP32-S3 Sense to the Android phone over Wi-Fi. Bluetooth is for earbuds/audio, not sensor data.
-- Reported endpoints are `http://192.168.55.21/sensors` and `http://192.168.55.21:81/stream`. Verify these against the currently flashed firmware and actual network before relying on them.
+- **PERMANENT FIXED-FIRMWARE CONSTRAINT:** The existing `Integration_code.ino` firmware on the XIAO ESP32-S3 Sense is **permanently fixed** and **cannot be modified or reflashed**. Do not modify any `.ino` files or flash the ESP32. All remaining improvements, health monitoring, latency reduction, timing, calibration, and contextual intelligence must be implemented exclusively inside the Android application.
+- **Primary Hardware Wire Contract (Legacy Wi-Fi Only):**
+  - `GET /sensors` → `{ "distance": [64 ints in mm], "ax": float, "ay": float, "az": float, "gx": float, "gy": float, "gz": float }`
+  - MJPEG camera at port `81` `/stream`
+  - **Do NOT require `sv_version: 2`, `boot_id`, `tof_sequence`, `tof_age_ms`, or `target_status[64]` for basic walking assistance.**
+  - Clearly separate Android-side monotonic receive timestamps, HTTP latency, and response sequence counters from hardware acquisition timestamps (which the fixed firmware does not provide). Never fabricate hardware timestamps, sensor validity flags, calibration values, or physical test results.
+  - Never classify identical stationary sensor readings as frozen solely because the JSON payloads are identical.
+- The camera, VL53L5CX ToF and IMU data are all sent from the XIAO ESP32-S3 Sense to the Android phone over Wi-Fi. Bluetooth is for earbuds/audio, not sensor data.
+- Reported endpoints are `http://<host>/sensors` (e.g. `192.168.4.21` or `192.168.55.21` depending on hotspot DHCP) and `http://<host>:81/stream`. Keep the IP configurable.
 - All object detection, tracking, fusion and hazard decisions run locally on Android. No cloud AI or paid navigation API.
-- Keep the simple Home, Devices, Navigate and Test interface. Preserve native accessibility, including the constraints above. Keep engineering tools in the Hardware Test Lab.
+- Keep the simple Home, Devices, Navigate and Test interface. Preserve native accessibility, including the constraints above. Keep engineering tools and the Calibration Assistant in the Hardware Test Lab (`Test` tab).
 - Ray-Ban Meta is a user-experience reference for discreet, audio-first eyewear, not SmartVision hardware or proof of equivalent capabilities.
 - Treat YOLO26n assets and current algorithm values as a baseline. Do not alter models, fusion geometry, confidence, TTC, EMA, or Madgwick settings without physical benchmark evidence.
 

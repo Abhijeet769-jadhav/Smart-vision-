@@ -35,7 +35,9 @@ data class GuidanceEvent(
     val sessionGeneration: Long = 0L,
     val hazardId: String? = null,
     val isCriticalPersistent: Boolean = false,
-    val validityCheck: (() -> Boolean)? = null
+    val utteranceId: String? = null,
+    val validityCheck: (() -> Boolean)? = null,
+    val onDelivery: ((Boolean) -> Unit)? = null
 )
 
 enum class VoiceIntentType {
